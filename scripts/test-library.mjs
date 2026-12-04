@@ -836,10 +836,42 @@ assert.match(indexCss, /env\(safe-area-inset-bottom\)/);
 assert.match(indexCss, /translateY\(110%\)/);
 assert.match(indexCss, /min-height: 40px/);
 assert.match(indexHtml, /viewport-fit=cover/);
-assert.match(indexHtml, /apple-touch-icon/);
+assert.match(indexHtml, /apple-touch-icon" sizes="180x180"/);
+assert.match(indexHtml, /apple-mobile-web-app-capable" content="yes"/);
+assert.match(indexHtml, /apple-mobile-web-app-status-bar-style" content="black-translucent"/);
+assert.match(indexHtml, /apple-mobile-web-app-title" content="Watch Later"/);
+assert.match(indexHtml, /theme-color" content="#0b0b0d"/);
+assert.equal(manifestWeb.name, "Watch Later");
+assert.equal(manifestWeb.short_name, "Watch Later");
 assert.equal(manifestWeb.display, "standalone");
-assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "180x180"));
-assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "512x512"));
+assert.equal(manifestWeb.start_url, "/");
+assert.equal(manifestWeb.scope, "/");
+assert.equal(manifestWeb.theme_color, "#0b0b0d");
+assert.equal(manifestWeb.background_color, "#0b0b0d");
+assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "180x180" && icon.purpose === "any"));
+assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "192x192" && icon.purpose === "any"));
+assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "any"));
+assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "192x192" && icon.purpose === "maskable"));
+assert.ok(manifestWeb.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "maskable"));
+
+function pngSize(relativePath) {
+  const buf = readFileSync(join(root, relativePath));
+  assert.equal(buf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+for (const [file, size] of [
+  ["../public/apple-touch-icon.png", 180],
+  ["../public/icons/icon-180.png", 180],
+  ["../public/icons/icon-192.png", 192],
+  ["../public/icons/icon-512.png", 512],
+  ["../public/icons/icon-192-maskable.png", 192],
+  ["../public/icons/icon-512-maskable.png", 512],
+]) {
+  const dim = pngSize(file);
+  assert.equal(dim.width, size, file);
+  assert.equal(dim.height, size, file);
+}
 
 console.log(
   "library tests: exclusive chips, remaining sort, upsert, dropped, savedRank, publishedAt, categorize, formatRemaining, partial scrape guard, resetDropped repair, phone layout ok",
