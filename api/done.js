@@ -61,21 +61,27 @@ export default async function handler(req, res) {
 
     const current = await loadDone();
     const next = applyDoneOp(current, op);
-    if (next.items.length !== current.items.length) await saveDone(next);
+    if (next.items.length !== current.items.length) {
+      await saveDone(next, undefined, { previous: current });
+    }
 
     // Marking done also takes the video off the Queue and clears Downloaded.
     if (op.type === "done") {
       try {
         const queue = await loadQueue();
         const without = applyQueueOp(queue, { type: "remove", id: op.id });
-        if (without.items.length !== queue.items.length) await saveQueue(without);
+        if (without.items.length !== queue.items.length) {
+          await saveQueue(without, undefined, { previous: queue });
+        }
       } catch {
         // The queue read prunes Done videos anyway.
       }
       try {
         const downloaded = await loadDownloaded();
         const without = applyDownloadedOp(downloaded, { type: "undownloaded", id: op.id });
-        if (without.items.length !== downloaded.items.length) await saveDownloaded(without);
+        if (without.items.length !== downloaded.items.length) {
+          await saveDownloaded(without, undefined, { previous: downloaded });
+        }
       } catch {
         // GET /api/downloaded prunes Done videos anyway.
       }

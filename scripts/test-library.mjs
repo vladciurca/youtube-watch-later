@@ -288,6 +288,26 @@ const { library: omittedPublished } = mergeWatchLaterLibrary(
 assert.equal(omittedPublished.videos[0].publishedAt, withPublished.videos[0].publishedAt);
 assert.equal(omittedPublished.videos[0].publishedLabel, "4 weeks ago");
 
+const drifted = new Date(Date.parse(withPublished.videos[0].publishedAt) + 3 * 3_600_000).toISOString();
+const { library: sameLabel } = mergeWatchLaterLibrary(
+  withPublished.videos,
+  [vid("ddddddddddd", { publishedLabel: "4 weeks ago", publishedAt: drifted })],
+  "2026-08-28T20:00:00.000Z",
+);
+assert.equal(
+  sameLabel.videos[0].publishedAt,
+  withPublished.videos[0].publishedAt,
+  "same published label must not mint a new timestamp",
+);
+const relabeledAt = "2026-07-01T00:00:00.000Z";
+const { library: newLabel } = mergeWatchLaterLibrary(
+  withPublished.videos,
+  [vid("ddddddddddd", { publishedLabel: "1 month ago", publishedAt: relabeledAt })],
+  "2026-08-28T20:00:00.000Z",
+);
+assert.equal(newLabel.videos[0].publishedLabel, "1 month ago");
+assert.equal(newLabel.videos[0].publishedAt, relabeledAt);
+
 function comparePublished(a, b) {
   const aTime = Date.parse(a.publishedAt || "");
   const bTime = Date.parse(b.publishedAt || "");

@@ -122,7 +122,16 @@ export function mergeWatchLaterLibrary(
       (scraped.duration && durationSec > 0 ? scraped.duration : null) ||
       prev?.duration ||
       formatDuration(durationSec);
-    const publishedAt = scraped.publishedAt || prev?.publishedAt || null;
+    // The extension re-parses "4 weeks ago" into a new ISO timestamp on every
+    // scrape. The label is what the UI shows; keep the stored instant while
+    // the label is unchanged so a no-progress sync is not a new library.
+    const labelUnchanged =
+      typeof prev?.publishedLabel === "string" &&
+      prev.publishedLabel.length > 0 &&
+      prev.publishedLabel === scraped.publishedLabel;
+    const publishedAt = labelUnchanged
+      ? prev.publishedAt || scraped.publishedAt || null
+      : scraped.publishedAt || prev?.publishedAt || null;
     const publishedLabel = scraped.publishedLabel || prev?.publishedLabel || null;
     const category = resolveCategory(prev, { title, author }, channelMaps);
     const techBusiness = category === "tech";

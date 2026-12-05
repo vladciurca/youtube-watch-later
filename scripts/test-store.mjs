@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { loadExistingLibrary, loadLiveLibrary, saveLiveLibrary } from "../api/_lib/store.mjs";
+import {
+  libraryPutNeeded,
+  loadExistingLibrary,
+  loadLiveLibrary,
+  saveLiveLibrary,
+  saveQueue,
+} from "../api/_lib/store.mjs";
 
 const BLOB_PATH = "watch-later/library.json";
 const BLOB_URL = `https://store_example.private.blob.vercel-storage.com/${BLOB_PATH}`;
@@ -85,6 +91,57 @@ try {
   assert.equal(putCalls[0].options.addRandomSuffix, false);
   assert.equal(JSON.parse(putCalls[0].body).live, true);
 
+  const now = Date.parse("2026-12-05T12:00:00.000Z");
+  const recent = { ...library, live: true, syncedAt: "2026-12-05T11:00:00.000Z" };
+  const skipped = await saveLiveLibrary(
+    { ...recent, syncedAt: "2026-12-05T12:00:00.000Z" },
+    sdk,
+    { previous: recent, now },
+  );
+  assert.equal(skipped.skipped, true, "unchanged library within 18h must not put");
+  assert.equal(putCalls.length, 1);
+
+  const changed = await saveLiveLibrary(
+    {
+      ...recent,
+      syncedAt: "2026-12-05T12:00:00.000Z",
+      videos: [...recent.videos, { id: "abcdefghijk", title: "New" }],
+    },
+    sdk,
+    { previous: recent, now },
+  );
+  assert.equal(changed.skipped, undefined);
+  assert.equal(putCalls.length, 2, "a real library change still puts");
+
+  const stale = { ...recent, syncedAt: "2026-12-04T12:00:00.000Z" };
+  await saveLiveLibrary({ ...stale, syncedAt: "2026-12-05T12:00:00.000Z" }, sdk, {
+    previous: stale,
+    now,
+  });
+  assert.equal(putCalls.length, 3, "syncedAt older than 18h is refreshed once");
+  assert.equal(libraryPutNeeded(recent, { ...recent, syncedAt: "2026-12-05T12:00:00.000Z" }, now), false);
+  assert.equal(
+    libraryPutNeeded(recent, { ...recent, partial: true, syncedAt: "2026-12-05T12:00:00.000Z" }, now),
+    true,
+    "partial flag is content",
+  );
+
+  const queue = { version: 1, updatedAt: "2026-12-05T11:00:00.000Z", items: [{ id: "dQw4w9wgGcQ", queuedAt: null }] };
+  const sameQueue = await saveQueue(
+    { ...queue, updatedAt: "2026-12-05T12:00:00.000Z" },
+    sdk,
+    { previous: queue },
+  );
+  assert.equal(sameQueue.skipped, true, "queue put skipped when items are unchanged");
+  assert.equal(putCalls.length, 3);
+  await saveQueue(
+    { ...queue, items: [...queue.items, { id: "abcdefghijk", queuedAt: null }] },
+    sdk,
+    { previous: queue },
+  );
+  assert.equal(putCalls.length, 4);
+  assert.equal(putCalls[3].pathname, "watch-later/queue.json");
+
   const existing = await loadExistingLibrary(undefined, sdk);
   assert.equal(existing.live, true);
   assert.equal(unauthenticatedFetch, 0);
@@ -108,7 +165,8 @@ try {
       }),
       onList: (options) => {
         assert.equal(options.token, TOKEN);
-        assert.equal(options.prefix, "watch-later/");
+        assert.equal(options.prefix, "watch-later/library");
+        assert.equal(options.limit, 10);
       },
     }),
   );

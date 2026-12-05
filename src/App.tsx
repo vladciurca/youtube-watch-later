@@ -82,11 +82,15 @@ export default function App() {
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
   const queueRef = useRef<Queue>(queue);
   const queueEpoch = useRef(0);
+  // Ids already sent for removal this session. A focus refetch must not put again
+  // if a stale read still lists a Done video we already removed.
+  const queuePruneSent = useRef(new Set<string>());
   const [downloadedList, setDownloadedList] = useState<DownloadedList>(emptyDownloaded);
   const [downloadedReady, setDownloadedReady] = useState(false);
   const [downloadedAvailable, setDownloadedAvailable] = useState(true);
   const downloadedRef = useRef<DownloadedList>(downloadedList);
   const downloadedEpoch = useRef(0);
+  const downloadedPruneSent = useRef(new Set<string>());
   const [offline, setOffline] = useState(
     typeof navigator !== "undefined" ? navigator.onLine === false : false,
   );
@@ -275,6 +279,7 @@ export default function App() {
   const toggleDownloaded = useCallback(
     (video: Video) => {
       const marked = downloadedRef.current.items.some((item) => item.id === video.id);
+      if (!marked) downloadedPruneSent.current.delete(video.id);
       mutateDownloaded({ type: marked ? "undownloaded" : "downloaded", id: video.id });
     },
     [mutateDownloaded],
@@ -418,7 +423,8 @@ export default function App() {
   const ids = useMemo(() => queueIds(queue), [queue]);
   const idSet = useMemo(() => new Set(ids), [ids]);
   const queued = useMemo(() => queuedVideos(videos, ids), [videos, ids]);
-  // A queued video that is now Done leaves the Queue (the server prunes it too).
+  // A queued video that is now Done leaves the Queue. Sync drops it server-side;
+  // this removes a leftover once, without a put on every refetch.
   const queuedDone = useMemo(
     () =>
       videos.length === 0
@@ -427,8 +433,11 @@ export default function App() {
     [videos, ids, queued],
   );
   useEffect(() => {
-    if (!queueReady) return;
-    for (const id of queuedDone) mutateQueue({ type: "remove", id });
+    if (!queueReady || queuedDone.length === 0) return;
+    const pending = queuedDone.filter((id) => !queuePruneSent.current.has(id));
+    if (pending.length === 0) return;
+    for (const id of pending) queuePruneSent.current.add(id);
+    for (const id of pending) mutateQueue({ type: "remove", id });
   }, [queueReady, queuedDone, mutateQueue]);
 
   const downloadedVideos = useMemo(
@@ -442,16 +451,18 @@ export default function App() {
     return downloadedList.items.filter((item) => doneIds.has(item.id)).map((item) => item.id);
   }, [videos, downloadedList]);
   useEffect(() => {
-    if (!downloadedReady) return;
-    for (const id of downloadedDone) mutateDownloaded({ type: "undownloaded", id });
+    if (!downloadedReady || downloadedDone.length === 0) return;
+    const pending = downloadedDone.filter((id) => !downloadedPruneSent.current.has(id));
+    if (pending.length === 0) return;
+    for (const id of pending) downloadedPruneSent.current.add(id);
+    for (const id of pending) mutateDownloaded({ type: "undownloaded", id });
   }, [downloadedReady, downloadedDone, mutateDownloaded]);
 
   const toggleQueue = useCallback(
     (video: Video) => {
-      mutateQueue({
-        type: queueRef.current.items.some((i) => i.id === video.id) ? "remove" : "add",
-        id: video.id,
-      });
+      const queuedNow = queueRef.current.items.some((i) => i.id === video.id);
+      if (!queuedNow) queuePruneSent.current.delete(video.id);
+      mutateQueue({ type: queuedNow ? "remove" : "add", id: video.id });
     },
     [mutateQueue],
   );
