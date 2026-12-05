@@ -4,13 +4,11 @@ import {
   applyQueueOp,
   isDoneVideo,
   isVideoId,
-  pruneDoneFromQueue,
   queueIds,
 } from "./_lib/queue.mjs";
 import {
   loadExistingLibrary,
   loadDone,
-  loadLiveLibrary,
   loadQueue,
   saveQueue,
 } from "./_lib/store.mjs";
@@ -39,27 +37,10 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "GET") {
-      let queue = await loadQueue();
-      if (queue.items.length > 0) {
-        // Done videos leave the queue automatically.
-        try {
-          const live = await loadLiveLibrary();
-          let done = null;
-          try {
-            done = await loadDone();
-          } catch {
-            // progress-based Done only
-          }
-          const pruned = pruneDoneFromQueue(queue, applyDoneOverrides(live?.videos ?? [], done));
-          if (pruned.removed.length > 0) {
-            queue = pruned.queue;
-            await saveQueue(queue);
-          }
-        } catch {
-          // Serve the stored queue if the library cannot be read right now.
-        }
-      }
-      json(res, 200, view(queue));
+      // Read-only. Pruning here re-read the whole library (and listed the store
+      // when that get missed) and could put on every focus. Sync and Mark done
+      // drop Done videos; the app removes any leftover once.
+      json(res, 200, view(await loadQueue()));
       return;
     }
 
@@ -121,7 +102,7 @@ export default async function handler(req, res) {
     const current = await loadQueue();
     const next = applyQueueOp(current, op);
     if (next !== current && JSON.stringify(next.items) !== JSON.stringify(current.items)) {
-      await saveQueue(next);
+      await saveQueue(next, undefined, { previous: current });
     }
     json(res, 200, view(next));
   } catch (error) {

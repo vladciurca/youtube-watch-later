@@ -1,9 +1,5 @@
 import { applyDoneOverrides } from "./_lib/done.mjs";
-import {
-  applyDownloadedOp,
-  downloadedIds,
-  pruneDoneFromDownloaded,
-} from "./_lib/downloaded.mjs";
+import { applyDownloadedOp, downloadedIds } from "./_lib/downloaded.mjs";
 import { handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { isDoneVideo } from "./_lib/threshold.mjs";
 import { isVideoId } from "./_lib/queue.mjs";
@@ -11,7 +7,6 @@ import {
   loadDone,
   loadDownloaded,
   loadExistingLibrary,
-  loadLiveLibrary,
   saveDownloaded,
 } from "./_lib/store.mjs";
 
@@ -40,29 +35,10 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "GET") {
-      let list = await loadDownloaded();
-      if (list.items.length > 0) {
-        try {
-          const live = await loadLiveLibrary();
-          let done = null;
-          try {
-            done = await loadDone();
-          } catch {
-            // progress-based Done only
-          }
-          const pruned = pruneDoneFromDownloaded(
-            list,
-            applyDoneOverrides(live?.videos ?? [], done),
-          );
-          if (pruned.removed.length > 0) {
-            list = pruned.list;
-            await saveDownloaded(list);
-          }
-        } catch {
-          // Serve the stored list if the library cannot be read right now.
-        }
-      }
-      json(res, 200, view(list));
+      // Read-only, same reason as the queue: a read must not list or put.
+      // Sync and Mark done clear Downloaded on Done videos; the app removes
+      // any leftover once.
+      json(res, 200, view(await loadDownloaded()));
       return;
     }
 
@@ -116,7 +92,9 @@ export default async function handler(req, res) {
 
     const current = await loadDownloaded();
     const next = applyDownloadedOp(current, op);
-    if (next.items.length !== current.items.length) await saveDownloaded(next);
+    if (next.items.length !== current.items.length) {
+      await saveDownloaded(next, undefined, { previous: current });
+    }
     json(res, 200, view(next));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Downloaded failed";

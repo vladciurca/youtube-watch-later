@@ -20,8 +20,11 @@ export async function put(pathname, body) {
   return { pathname, url: `https://example.invalid/${pathname}` };
 }
 
-export async function list() {
+export async function list(options) {
+  const slot = memory();
+  if (!slot.lists) slot.lists = [];
+  slot.lists.push(options || {});
   return {
-    blobs: Object.keys(memory().store).map((pathname) => ({ pathname })),
+    blobs: Object.keys(slot.store).map((pathname) => ({ pathname })),
   };
 }

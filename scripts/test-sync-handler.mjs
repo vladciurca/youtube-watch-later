@@ -151,6 +151,31 @@ try {
   assert.equal(kurt.savedRank, 1);
   assert.equal(kurt.watchedPct, 10);
   assert.equal(kurt.droppedAt, null);
+
+  const again = await call("POST", {
+    headers: { "x-sync-secret": TEST_SECRET },
+    body: rawBody,
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.partial, false);
+  assert.equal(
+    globalThis.__wlBlob.puts.length,
+    1,
+    "an identical sync must not put the library again",
+  );
+  assert.equal(globalThis.__wlBlob.lists?.length ?? 0, 0, "canonical get must not list");
+
+  const progressed = JSON.parse(rawBody);
+  progressed.videos[0] = { ...progressed.videos[0], watchedPct: 55 };
+  const moved = await call("POST", {
+    headers: { "x-sync-secret": TEST_SECRET },
+    body: JSON.stringify(progressed),
+  });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(globalThis.__wlBlob.puts.length, 2, "a progress change still puts once");
+  const movedLibrary = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
+  assert.equal(movedLibrary.videos[0].watchedPct, 55);
+  assert.equal(globalThis.__wlBlob.lists?.length ?? 0, 0);
 } finally {
   if (previousSecret === undefined) delete process.env.SYNC_SECRET;
   else process.env.SYNC_SECRET = previousSecret;

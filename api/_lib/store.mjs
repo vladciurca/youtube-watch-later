@@ -8,10 +8,15 @@ import {
 import { normalizeQueue, pruneDoneFromQueue } from "./queue.mjs";
 
 const BLOB_PATH = "watch-later/library.json";
-const BLOB_PREFIX = "watch-later/";
+const LIBRARY_LIST_PREFIX = "watch-later/library";
 const QUEUE_PATH = "watch-later/queue.json";
 const DONE_PATH = "watch-later/done.json";
 const DOWNLOADED_PATH = "watch-later/downloaded.json";
+
+// The site treats a library older than 24h as stale, and the extension's daily
+// sync is due after ~20h. Refreshing the stored timestamp once per 18h keeps
+// that banner honest without a put on every same-day re-sync.
+export const LIBRARY_SYNCED_AT_REFRESH_MS = 18 * 60 * 60 * 1000;
 
 // Private Blob stores reject access:"public" puts, and blob URLs are not
 // anonymously fetchable. Authenticate list/put/get with BLOB_READ_WRITE_TOKEN.
@@ -77,6 +82,49 @@ async function readPrivateJson(sdk, urlOrPath, token) {
   return response.json();
 }
 
+function putOptions(token, cacheControlMaxAge) {
+  return {
+    access: "private",
+    token,
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: "application/json",
+    cacheControlMaxAge,
+  };
+}
+
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  const keys = Object.keys(value)
+    .filter((key) => value[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
+}
+
+/** Library identity for put-skipping. syncedAt is not content. */
+export function libraryContentKey(library) {
+  if (!library || typeof library !== "object") return "";
+  const rest = { ...library };
+  delete rest.syncedAt;
+  return stableStringify(rest);
+}
+
+export function libraryPutNeeded(previous, next, now = Date.now()) {
+  if (!previous || previous.live !== true || !Array.isArray(previous.videos)) return true;
+  if (libraryContentKey(previous) !== libraryContentKey(next)) return true;
+  const then = Date.parse(previous.syncedAt || "");
+  if (!Number.isFinite(then)) return true;
+  const age = now - then;
+  if (age < 0) return true;
+  return age >= LIBRARY_SYNCED_AT_REFRESH_MS;
+}
+
+function itemsKey(list) {
+  const items = Array.isArray(list?.items) ? list.items : [];
+  return stableStringify(items);
+}
+
 function pickLibraryBlob(blobs) {
   if (!Array.isArray(blobs) || blobs.length === 0) return null;
   const exact = blobs.find((item) => item.pathname === BLOB_PATH);
@@ -98,44 +146,65 @@ export async function loadLiveLibrary(sdkOverride) {
 
   const sdk = await blobSdk(sdkOverride);
 
+  // Hot path: one private GET of the known pathname. list() is an advanced
+  // operation, so it runs only when that object is missing (legacy random-suffix
+  // blobs from older puts).
   if (typeof sdk.get === "function") {
     const direct = await readPrivateJson(sdk, BLOB_PATH, token);
-    if (direct?.videos) return direct;
+    if (Array.isArray(direct?.videos)) return direct;
   }
 
   if (typeof sdk.list !== "function") return null;
 
   const { blobs } = await sdk.list({
-    prefix: BLOB_PREFIX,
-    limit: 20,
+    prefix: LIBRARY_LIST_PREFIX,
+    limit: 10,
     token,
   });
   const match = pickLibraryBlob(blobs);
   if (!match) return null;
+  if (typeof sdk.get === "function" && (!match.pathname || match.pathname === BLOB_PATH)) {
+    return null;
+  }
 
   const target =
     typeof sdk.get === "function"
-      ? match.pathname || BLOB_PATH
+      ? match.pathname
       : match.url || match.pathname || BLOB_PATH;
-  return readPrivateJson(sdk, target, token);
+  const recovered = await readPrivateJson(sdk, target, token);
+  if (!Array.isArray(recovered?.videos)) return null;
+
+  // Copy a suffixed object onto the stable path so the next read is a GET.
+  if (typeof sdk.put === "function" && match.pathname && match.pathname !== BLOB_PATH) {
+    try {
+      await sdk.put(BLOB_PATH, JSON.stringify(recovered), putOptions(token, 60));
+    } catch {
+      // This request can still use the recovered body.
+    }
+  }
+  return recovered;
 }
 
-export async function saveLiveLibrary(library, sdkOverride) {
+export async function saveLiveLibrary(library, sdkOverride, options = {}) {
   const token = blobToken();
   if (!token) {
     throw new Error("BLOB_READ_WRITE_TOKEN is not configured");
   }
 
   const sdk = await blobSdk(sdkOverride);
-  const result = await sdk.put(BLOB_PATH, JSON.stringify(library), {
-    access: "private",
-    token,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 60,
-  });
-  return result;
+  const now = options.now ?? Date.now();
+  let previous = options.previous;
+  if (previous === undefined) {
+    try {
+      previous = await readPrivateJson(sdk, BLOB_PATH, token);
+    } catch {
+      previous = null;
+    }
+  }
+  if (!libraryPutNeeded(previous, library, now)) {
+    return { pathname: BLOB_PATH, skipped: true };
+  }
+  return sdk.put(BLOB_PATH, JSON.stringify(library), putOptions(token, 60));
 }
 
 export async function loadSeedLibrary(req) {
@@ -168,18 +237,15 @@ export async function loadQueue(sdkOverride) {
   return normalizeQueue(raw);
 }
 
-export async function saveQueue(queue, sdkOverride) {
+export async function saveQueue(queue, sdkOverride, options = {}) {
   const token = blobToken();
   if (!token) throw new Error("BLOB_READ_WRITE_TOKEN is not configured");
+  const normalized = normalizeQueue(queue);
+  if (options.previous && itemsKey(normalizeQueue(options.previous)) === itemsKey(normalized)) {
+    return { pathname: QUEUE_PATH, skipped: true };
+  }
   const sdk = await blobSdk(sdkOverride);
-  return sdk.put(QUEUE_PATH, JSON.stringify(normalizeQueue(queue)), {
-    access: "private",
-    token,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0,
-  });
+  return sdk.put(QUEUE_PATH, JSON.stringify(normalized), putOptions(token, 0));
 }
 
 // Explicit "Mark done" overrides live in their own blob too; a sync never writes it.
@@ -190,33 +256,40 @@ export async function loadDone(sdkOverride) {
   return normalizeDone(await readPrivateJson(sdk, DONE_PATH, token));
 }
 
-export async function saveDone(done, sdkOverride) {
+export async function saveDone(done, sdkOverride, options = {}) {
   const token = blobToken();
   if (!token) throw new Error("BLOB_READ_WRITE_TOKEN is not configured");
+  const normalized = normalizeDone(done);
+  if (options.previous && itemsKey(normalizeDone(options.previous)) === itemsKey(normalized)) {
+    return { pathname: DONE_PATH, skipped: true };
+  }
   const sdk = await blobSdk(sdkOverride);
-  return sdk.put(DONE_PATH, JSON.stringify(normalizeDone(done)), {
-    access: "private",
-    token,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0,
-  });
+  return sdk.put(DONE_PATH, JSON.stringify(normalized), putOptions(token, 0));
 }
 
 // Remove Done videos (progress 100% or explicitly marked) from the queue;
 // best effort, never throws.
-export async function pruneQueueForLibrary(videos, sdkOverride) {
+export async function pruneQueueForLibrary(videos, sdkOverride, options = {}) {
   try {
     const current = await loadQueue(sdkOverride);
+    let done = null;
+    if (options && Object.prototype.hasOwnProperty.call(options, "done")) {
+      done = options.done;
+    } else {
+      try {
+        done = await loadDone(sdkOverride);
+      } catch {
+        done = null;
+      }
+    }
     let effective = videos;
     try {
-      effective = applyDoneOverrides(videos, await loadDone(sdkOverride));
+      effective = applyDoneOverrides(videos, done);
     } catch {
       // No overrides readable: fall back to progress-based Done only.
     }
     const { queue, removed } = pruneDoneFromQueue(current, effective);
-    if (removed.length > 0) await saveQueue(queue, sdkOverride);
+    if (removed.length > 0) await saveQueue(queue, sdkOverride, { previous: current });
     return { queue, removed };
   } catch {
     return null;
@@ -230,32 +303,42 @@ export async function loadDownloaded(sdkOverride) {
   return normalizeDownloaded(await readPrivateJson(sdk, DOWNLOADED_PATH, token));
 }
 
-export async function saveDownloaded(list, sdkOverride) {
+export async function saveDownloaded(list, sdkOverride, options = {}) {
   const token = blobToken();
   if (!token) throw new Error("BLOB_READ_WRITE_TOKEN is not configured");
+  const normalized = normalizeDownloaded(list);
+  if (
+    options.previous &&
+    itemsKey(normalizeDownloaded(options.previous)) === itemsKey(normalized)
+  ) {
+    return { pathname: DOWNLOADED_PATH, skipped: true };
+  }
   const sdk = await blobSdk(sdkOverride);
-  return sdk.put(DOWNLOADED_PATH, JSON.stringify(normalizeDownloaded(list)), {
-    access: "private",
-    token,
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    contentType: "application/json",
-    cacheControlMaxAge: 0,
-  });
+  return sdk.put(DOWNLOADED_PATH, JSON.stringify(normalized), putOptions(token, 0));
 }
 
 // Clear Downloaded marks on videos that are now Done (progress or explicit).
-export async function pruneDownloadedForLibrary(videos, sdkOverride) {
+export async function pruneDownloadedForLibrary(videos, sdkOverride, options = {}) {
   try {
     const current = await loadDownloaded(sdkOverride);
+    let done = null;
+    if (options && Object.prototype.hasOwnProperty.call(options, "done")) {
+      done = options.done;
+    } else {
+      try {
+        done = await loadDone(sdkOverride);
+      } catch {
+        done = null;
+      }
+    }
     let effective = videos;
     try {
-      effective = applyDoneOverrides(videos, await loadDone(sdkOverride));
+      effective = applyDoneOverrides(videos, done);
     } catch {
       // progress-based Done only
     }
     const { list, removed } = pruneDoneFromDownloaded(current, effective);
-    if (removed.length > 0) await saveDownloaded(list, sdkOverride);
+    if (removed.length > 0) await saveDownloaded(list, sdkOverride, { previous: current });
     return { list, removed };
   } catch {
     return null;

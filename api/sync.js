@@ -1,6 +1,6 @@
 import { authorizeSync, handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { mergeWatchLaterLibrary, normalizeStatedCount } from "./_lib/merge.mjs";
-import { loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary } from "./_lib/store.mjs";
+import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary } from "./_lib/store.mjs";
 
 export default async function handler(req, res) {
   if (handleOptions(req, res)) return;
@@ -51,11 +51,20 @@ export default async function handler(req, res) {
         ...(body.paginationExhausted === true ? { paginationExhausted: true } : {}),
       },
     );
-    await saveLiveLibrary(library);
-    // Queue lives in its own blob and is never rewritten by a sync; the only
-    // change is that videos that are now Done leave it.
-    await pruneQueueForLibrary(library.videos);
-    await pruneDownloadedForLibrary(library.videos);
+    await saveLiveLibrary(library, undefined, {
+      previous: existing?.live === true ? existing : null,
+    });
+    // Queue and Downloaded live in their own blobs. A sync rewrites them only
+    // to drop videos that are now Done, and only when that list actually changes.
+    let done;
+    try {
+      done = await loadDone();
+    } catch {
+      done = undefined;
+    }
+    const doneOption = done === undefined ? {} : { done };
+    await pruneQueueForLibrary(library.videos, undefined, doneOption);
+    await pruneDownloadedForLibrary(library.videos, undefined, doneOption);
     json(res, 200, { ok: true, ...stats, syncedAt });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sync failed";
