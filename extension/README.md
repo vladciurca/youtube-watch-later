@@ -35,7 +35,7 @@ You can also unzip `extension/watch-later-sync.zip` and load that folder the sam
 While the browser is open, the extension syncs once a day on its own. An hourly alarm checks whether the last **successful** run is more than ~20 hours old, and a one-minute alarm at browser start (and after install/update) catches up if Arc/Chrome was closed. Each run:
 
 1. **Scrape + upload** (the same as **Sync now**), using an inactive tab: it reuses an open Watch Later tab without focusing it, or opens one in the background and closes it afterwards. A reused tab is **reloaded first** (since 1.5.1): a Watch Later tab left open or put to sleep still holds the page data from whenever it loaded, so videos added since then would be missed. It needs you to be signed in to YouTube in that browser; if not, the run fails with a clear message.
-2. **Done step** (on by default since 1.6.0): each run also pushes Done videos to YouTube, capped at **5 per run**, with the same skip rules as before. Turn off *Mark Done videos watched on YouTube* if you do not want the small muted windows. A saved 1.5.x `autoDoneEnabled` choice is kept. The Done step marks videos *watched*; it does **not** remove anything from Watch Later (that is not implemented).
+2. **Done step** (on by default since 1.6.0): each run also pushes Done videos to YouTube. The daily auto-sync is capped at **5 per run**; **Sync now** has no cap (since 1.6.1). Skip rules: already at 95%+ on YouTube, previously skipped as live/private/unavailable/age-restricted, or already marked in this browser *and* still showing as Done in the library. Manual Done marks whose latest scrape is still below 95% are retried. Turn off *Mark Done videos watched on YouTube* if you do not want the small muted windows. A saved 1.5.x `autoDoneEnabled` choice is kept. The Done step marks videos *watched*; it does **not** remove anything from Watch Later (that is not implemented).
 
 Safety: failures never loop (after a failure the next try is at least 2 hours later, and after 3 failures in a row at least 20 hours later); one run at a time; nothing runs without the sync secret. An **incomplete** scrape (the server's `partial` flag) is not treated as the day's successful sync: it is retried on the 2 h backoff, and after 3 incomplete runs in a row it waits the full interval like any other stall.
 
@@ -47,6 +47,12 @@ The popup's **Automatic sync** block says, in this order:
 
 Those skipped checks are kept in `chrome.storage.local` under `autoSync` as `lastCheckAt` and `lastSkipReason`. The sync secret is handled exactly as before and is never shown. New permission in 1.5.0: `alarms`.
 
+
+### Update to 1.6.1 (Arc/Chrome on Mac)
+
+1. Unzip `extension/watch-later-sync.zip` over the folder the extension is loaded from. On Vlad's Mac that is typically `~/Downloads/watch-later-sync-1.5.2` (the folder name is stale; prefer that same folder so the Library URL and sync secret stay saved).
+2. Open `arc://extensions` (or `chrome://extensions`). Same folder: click reload on **Watch Later Sync**. New folder: remove the old one, **Load unpacked** the new folder, then re-enter the Library URL and the sync secret.
+3. Confirm the extensions page shows version **1.6.1**. Click **Sync now**: the scrape result appears first, then a "Marking N watched…" line for every pending Done video (no 5-video cap on a manual run). The daily auto-sync still marks at most 5 per run.
 
 ### Update to 1.6.0 (Arc/Chrome on Mac)
 
@@ -75,7 +81,7 @@ Those skipped checks are kept in `chrome.storage.local` under `autoSync` as `las
 
 ## Marking Done videos watched on YouTube (v1.4.0, automatic since v1.6.0)
 
-Videos you mark **Done** in the library can be marked watched on YouTube. Since 1.6.0 this is part of **Sync now** and the daily auto-sync (capped at 5 per run), unless you turn off *Mark Done videos watched on YouTube*. It skips videos already at 95%+ on YouTube, ones already synced from this browser, and ones skipped before because they are live, private, unavailable or age-restricted. Reset videos (sticky Done whose YouTube bar dropped) are included again.
+Videos you mark **Done** in the library can be marked watched on YouTube. Since 1.6.0 this is part of **Sync now** and the daily auto-sync, unless you turn off *Mark Done videos watched on YouTube*. Auto-sync is capped at 5 per run; since 1.6.1, **Sync now** has no cap. It skips videos already at 95%+ on YouTube, and ones skipped before because they are live, private, unavailable or age-restricted. A previous mark from this browser is skipped only while the library still shows that video as Done (or as a sticky auto-Done waiting for the next scrape). Manual Done marks whose latest scrape is still below 95%, and reset auto-Done videos (sticky Done whose YouTube bar dropped), are included again.
 
 One video at a time, the extension opens `youtube.com/watch?v=ID` in a small, muted popup window (unfocused, top-left), waits for the player, seeks with `video.currentTime` to about 4 seconds before the end, lets the player play to the end, waits a few seconds so YouTube's own player saves progress, then closes the window. Ads: it clicks Skip when offered and otherwise waits up to 45 seconds. Each video has a hard 100-second limit and is marked failed instead of hanging. The popup shows `Marking N watched…` then the result, and a **Cancel marking** link while it runs. You can close and reopen the popup; progress is kept.
 
