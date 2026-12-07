@@ -61,8 +61,8 @@ const sel2 = selectDoneToSync({
   synced: { [A]: 1 },
   skipped: { [E]: "live" },
 });
-assert.deepEqual(sel2.toSync.map((v) => v.id), [B]);
-assert.equal(sel2.counts.alreadySynced, 1);
+assert.deepEqual(sel2.toSync.map((v) => v.id), [A, B], "manual Done still below 95% is retried even if previously synced");
+assert.equal(sel2.counts.alreadySynced, 0);
 assert.equal(sel2.counts.previouslySkipped, 1);
 assert.deepEqual(selectDoneToSync({ doneItems: [], videos }).toSync, []);
 assert.deepEqual(selectDoneToSync({ doneItems: null, videos: null }).toSync, []);
@@ -91,6 +91,15 @@ const afterMark = selectDoneToSync({
 });
 assert.deepEqual(afterMark.toSync, []);
 assert.equal(afterMark.counts.alreadySynced, 1);
+
+// Manual Done previously marked, but the latest scrape is still below 95%.
+const stuckManual = selectDoneToSync({
+  doneItems: [{ id: A }],
+  videos: [{ id: A, title: "A", watchedPct: 10 }],
+  synced: { [A]: 1 },
+  regressedIds: [],
+});
+assert.deepEqual(stuckManual.toSync.map((v) => v.id), [A], "alreadySynced does not skip a manual Done still below 95%");
 
 // Manual Done that was synced, then YouTube reset below 95%.
 const manualReset = selectDoneToSync({
@@ -143,7 +152,7 @@ assert.equal(reasonLabel("age_restricted"), "age-restricted");
 
 // ---- manifest + safety wiring
 const manifest = JSON.parse(ext("manifest.json"));
-assert.equal(manifest.version, "1.6.0");
+assert.equal(manifest.version, "1.6.1");
 assert.deepEqual(manifest.permissions, ["storage", "tabs", "scripting", "alarms"], "only alarms is new");
 assert.ok(manifest.host_permissions.includes("https://www.youtube.com/*"));
 const bg = ext("background.js");
@@ -153,8 +162,9 @@ assert.match(bg, /doneNeedsYouTubeMark/);
 assert.match(bg, /regressedIds/);
 assert.equal(/message\.confirmed !== true/.test(bg), false, "no confirmation gate; Sync now and auto-sync share the capped Done step");
 assert.match(bg, /resolveMarkDoneSetting\(stored\)/, "Done step follows the migrated Mark Done setting");
-assert.match(bg, /runDoneSync\(\{ maxVideos: AUTO_DONE_CAP \}\)/, "the Done step is capped");
-assert.equal(/runDoneSync\(\s*\)/.test(bg), false, "no uncapped Done run");
+assert.match(bg, /trigger === "manual" \? Infinity : AUTO_DONE_CAP/, "Sync now is uncapped; auto-sync stays capped");
+assert.match(bg, /runDoneSync\(\{ maxVideos: doneCap \}\)/, "the Done step uses the per-trigger cap");
+assert.equal(/runDoneSync\(\s*\)/.test(bg), false, "no bare uncapped Done run");
 assert.match(bg, /focused: false/, "videos open in an unfocused popup window");
 assert.match(bg, /muted: true/);
 assert.equal(/DONE_SYNC_PREVIEW/.test(ext("popup.js")), false, "the manual Done preview is gone");

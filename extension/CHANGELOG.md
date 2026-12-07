@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1
+
+- Retry manual **Marked done** videos whose latest YouTube scrape is still below 95%. A previous successful mark in this browser (`doneSynced`) no longer blocks them forever; that skip is only for videos the library already shows as Done (or sticky auto-Done waiting for the next scrape).
+- **Sync now** is no longer capped at 5 videos, so a backlog can be cleared in one click. The daily auto-sync stays at 5 per run.
+
 ## 1.6.0
 
 - One primary **Sync now** button: it refreshes the Watch Later list first and shows that result immediately, then marks Done videos watched on YouTube in the background (same cap of 5, with a short "Marking 3 watched…" status). The separate **Run now** and **Sync Done to YouTube** buttons are gone.

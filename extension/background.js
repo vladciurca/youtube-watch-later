@@ -558,12 +558,16 @@ async function runAuto(trigger, { force = false, background = trigger !== "manua
       partial = result.partial === true;
       text = `Sync: ${describeSyncResult(result)}`;
 
+      // Auto-sync stays capped so an unattended run does not open a long
+      // sequence of YouTube windows. Sync now has no cap, so a backlog of
+      // manual Done marks can be cleared in one click.
+      const doneCap = trigger === "manual" ? Infinity : AUTO_DONE_CAP;
       let markingCount = 0;
       let attemptDone = false;
       if (markDone.enabled) {
         try {
           const preview = await previewDoneSync();
-          markingCount = Math.min(preview.count, AUTO_DONE_CAP);
+          markingCount = Math.min(preview.count, doneCap);
           attemptDone = markingCount > 0;
         } catch {
           // Still attempt the Done step; the popup just will not know the count yet.
@@ -597,7 +601,7 @@ async function runAuto(trigger, { force = false, background = trigger !== "manua
           try {
             jobActive = true;
             cancelRequested = false;
-            const job = await runDoneSync({ maxVideos: AUTO_DONE_CAP });
+            const job = await runDoneSync({ maxVideos: doneCap });
             doneText = describeDoneStep(job);
           } catch (error) {
             jobActive = false;

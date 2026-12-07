@@ -116,14 +116,19 @@ export function selectDoneToSync({
       return;
     }
     const flagged = needsMark(video);
-    // alreadySynced stays in force after a successful mark, even if the
-    // library still has needsYouTubeMarkWatched from the last sync. Only a
-    // later scrape (regressedIds) re-opens the video.
+    // YouTube already shows this as watched, and it has not been flagged as
+    // a reset. Nothing to push.
     if (isDonePct(video.watchedPct) && !flagged) {
       counts.alreadyWatched += 1;
       return;
     }
-    if (synced[id] && !regressed.has(id)) {
+    // After a successful mark, skip until the next scrape can confirm. A
+    // sticky / regressed auto-Done stays skipped here (library percent is
+    // still >= 95 and the flag is set) until regressedIds re-opens it.
+    // Manual Done keeps the raw YouTube percent in the library, so a later
+    // scrape that is still below 95% means the mark did not stick and must
+    // be retried — alreadySynced must not block that.
+    if (synced[id] && !regressed.has(id) && (isDonePct(video.watchedPct) || flagged)) {
       counts.alreadySynced += 1;
       return;
     }
