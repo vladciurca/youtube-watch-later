@@ -62,25 +62,113 @@ export function mergeRegressedIds(previous, next, scrapedVideos) {
   return out;
 }
 
+// ---- mark plan: play to ~96% and pause (keep identical to mark-watched.js)
+export const MARK_TARGET_PCT = 0.968;
+export const MARK_MIN_PCT = 0.96;
+export const MARK_SHORT_PCT = 0.965;
+export const MARK_END_GUARD_SEC = 75;
+export const MARK_PLAY_SEC = 25;
+
+/**
+ * Where to start playing and where to pause so YouTube records ~96% watched.
+ * Returns null when the duration is unusable (live, unknown).
+ */
+export function markPlan(durationSec) {
+  const D = durationSec;
+  if (typeof D !== "number" || !Number.isFinite(D) || D <= 0) return null;
+  const long = Math.min(Math.floor(MARK_TARGET_PCT * D), Math.floor(D - MARK_END_GUARD_SEC));
+  let pauseAt;
+  let tier;
+  if (long >= Math.ceil(MARK_MIN_PCT * D)) {
+    pauseAt = long;
+    tier = "long";
+  } else {
+    const tail = D >= 150 ? 5 : 1;
+    pauseAt = Math.min(Math.ceil(MARK_SHORT_PCT * D), D - tail);
+    tier = D >= 150 ? "medium" : "short";
+  }
+  return { startSec: Math.max(0, pauseAt - MARK_PLAY_SEC), pauseAtSec: pauseAt, tier };
+}
+
+/** Watch URL that starts playback shortly before the pause point. */
+export function watchUrlFor(base, id, durationSec) {
+  const url = `${base}?v=${encodeURIComponent(id)}`;
+  const plan = markPlan(durationSec);
+  return plan ? `${url}&t=${plan.startSec}s` : url;
+}
+
+// ---- per-video mark attempts (verified by the next Watch Later scrape)
+export const MAX_MARK_ATTEMPTS = 3;
+export const MARK_MIGRATION_VERSION = "1.6.2";
+
+export function bumpMarkAttempt(attempts, id, now = Date.now()) {
+  const prev = attempts && typeof attempts === "object" ? attempts : {};
+  const count = Number(prev[id]?.attempts);
+  return {
+    ...prev,
+    [id]: { attempts: (Number.isFinite(count) ? count : 0) + 1, lastAttemptAt: now },
+  };
+}
+
+/**
+ * Compare attempts with the raw scraped progress (not the library's sticky
+ * value). >= 95 confirms; < 95 with attempts exhausted is a failure.
+ */
+export function reconcileMarkAttempts(attempts, scrapedVideos) {
+  const prev = attempts && typeof attempts === "object" ? attempts : {};
+  const scrapedById = new Map();
+  for (const video of Array.isArray(scrapedVideos) ? scrapedVideos : []) {
+    if (video?.id) scrapedById.set(video.id, video);
+  }
+  const next = {};
+  const confirmed = [];
+  const failedIds = [];
+  for (const [id, entry] of Object.entries(prev)) {
+    const scraped = scrapedById.get(id);
+    if (scraped && isDonePct(scraped.watchedPct)) {
+      confirmed.push(id);
+      continue;
+    }
+    next[id] = entry;
+    if (scraped && Number(entry?.attempts) >= MAX_MARK_ATTEMPTS) failedIds.push(id);
+  }
+  return { attempts: next, confirmed, failedIds };
+}
+
+/** Drop attempts for videos that are no longer wanted (un-Done, then re-Done restarts at 0). */
+export function pruneMarkAttempts(attempts, keepIds) {
+  const keep = new Set(keepIds || []);
+  const next = {};
+  for (const [id, entry] of Object.entries(attempts && typeof attempts === "object" ? attempts : {})) {
+    if (keep.has(id)) next[id] = entry;
+  }
+  return next;
+}
+
+/** One-time storage migration: legacy doneSynced hid videos that never stuck. */
+export function migrateMarkStorage(stored = {}) {
+  if (stored?.markWatchedMigratedTo === MARK_MIGRATION_VERSION) return null;
+  return { remove: ["doneSynced"], set: { markWatchedMigratedTo: MARK_MIGRATION_VERSION } };
+}
+
 /**
  * Which of the app's Done videos should be pushed to YouTube.
  *
  * doneItems    : /api/done items [{ id, doneAt }]
  * videos       : /api/library videos
- * synced       : { [id]: timestamp } already pushed from this browser
+ * attempts     : { [id]: { attempts, lastAttemptAt } } marks tried from this browser
  * skipped      : { [id]: reason } previously found unsyncable (live, private, ...)
- * regressedIds : auto-Done (or previously synced) IDs whose YouTube bar reset
+ * regressedIds : auto-Done IDs whose YouTube bar reset
  *
  * Order follows the Done list (oldest mark first), then flagged regressions
  * that are not already in that list. Videos YouTube already shows as watched
- * (>= 95% in the last library sync, and not flagged as reset) are skipped, as
- * are ones already synced (unless they have since reset), previously skipped,
- * or no longer in the library.
+ * (>= 95%, and not flagged as reset) are skipped, as are ones that used up
+ * their attempts, previously skipped ones, and ones no longer in the library.
  */
 export function selectDoneToSync({
   doneItems,
   videos,
-  synced = {},
+  attempts = {},
   skipped = {},
   regressedIds = [],
 } = {}) {
@@ -96,7 +184,7 @@ export function selectDoneToSync({
   const toSync = [];
   const counts = {
     alreadyWatched: 0,
-    alreadySynced: 0,
+    exhausted: 0,
     previouslySkipped: 0,
     notInLibrary: 0,
     invalid: 0,
@@ -122,21 +210,19 @@ export function selectDoneToSync({
       counts.alreadyWatched += 1;
       return;
     }
-    // After a successful mark, skip until the next scrape can confirm. A
-    // sticky / regressed auto-Done stays skipped here (library percent is
-    // still >= 95 and the flag is set) until regressedIds re-opens it.
-    // Manual Done keeps the raw YouTube percent in the library, so a later
-    // scrape that is still below 95% means the mark did not stick and must
-    // be retried — alreadySynced must not block that.
-    if (synced[id] && !regressed.has(id) && (isDonePct(video.watchedPct) || flagged)) {
-      counts.alreadySynced += 1;
+    if (Number(attempts?.[id]?.attempts) >= MAX_MARK_ATTEMPTS) {
+      counts.exhausted += 1;
       return;
     }
     if (skipped[id]) {
       counts.previouslySkipped += 1;
       return;
     }
-    toSync.push({ id, title: video.title || id });
+    toSync.push({
+      id,
+      title: video.title || id,
+      durationSec: Number.isFinite(video.durationSec) ? video.durationSec : 0,
+    });
   };
 
   for (const item of Array.isArray(doneItems) ? doneItems : []) {
@@ -149,12 +235,6 @@ export function selectDoneToSync({
     if (!seen.has(id)) consider(id);
   }
   return { toSync, counts };
-}
-
-/** Where to seek: a few seconds before the end, never before 0. */
-export function seekTarget(durationSec, beforeEndSec = 4) {
-  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
-  return Math.max(0, durationSec - beforeEndSec);
 }
 
 export function initialJob(toSync, now = Date.now()) {
@@ -196,6 +276,7 @@ const REASON_LABELS = {
   timeout: "timed out",
   ad_timeout: "ad did not finish",
   stalled: "playback did not start",
+  overshot: "played to the end (YouTube may reset progress)",
   hidden: "window stayed hidden (Chrome does not load video in hidden windows)",
   navigated: "YouTube moved to another video",
   error: "error",
@@ -207,7 +288,7 @@ export function reasonLabel(reason) {
 
 export function summarizeJob(job) {
   if (!job || job.state === "idle") return "";
-  const parts = [`${job.ok.length} synced`];
+  const parts = [`${job.ok.length} attempted`];
   if (job.skipped.length) parts.push(`${job.skipped.length} skipped`);
   if (job.failed.length) parts.push(`${job.failed.length} failed`);
   if (job.state === "running") {

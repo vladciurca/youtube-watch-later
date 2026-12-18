@@ -4,12 +4,29 @@ import {
 } from "./categorize.mjs";
 import {
   formatDuration,
+  isVideoId,
   normalizeScrapedVideo,
   remainingSecFrom,
   resumeTimeFrom,
   statusFromWatchedPct,
 } from "./progress.mjs";
 import { isDonePct } from "./threshold.mjs";
+
+const MAX_MARK_FAILED_IDS = 5000;
+
+// The extension sends the ids it gave up on. Untrusted: keep valid, unique ids.
+export function normalizeMarkFailedIds(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const id of value) {
+    if (!isVideoId(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_MARK_FAILED_IDS) break;
+  }
+  return out;
+}
 
 const PARTIAL_SYNC_MIN_PREVIOUS = 50;
 const PARTIAL_SYNC_RATIO = 0.8;
@@ -82,6 +99,10 @@ export function mergeWatchLaterLibrary(
   options = {},
 ) {
   const resetDropped = options.resetDropped === true;
+  const doneIds = options.doneIds instanceof Set ? options.doneIds : undefined;
+  const failedSet = Array.isArray(options.youtubeMarkFailedIds)
+    ? new Set(options.youtubeMarkFailedIds)
+    : null;
   const prepared = resetDropped
     ? clearDroppedStamps(existingVideos).videos
     : existingVideos;
@@ -155,6 +176,13 @@ export function mergeWatchLaterLibrary(
       publishedLabel,
     };
     if (needsYouTubeMarkWatched) row.needsYouTubeMarkWatched = true;
+    const isDoneNow = stickyDone || isDonePct(watchedPct) || doneIds?.has(scraped.id) === true;
+    const markFailed =
+      !isDonePct(scrapedPct) &&
+      isDoneNow &&
+      (failedSet ? failedSet.has(scraped.id) : prev?.youtubeMarkFailed === true) &&
+      !(doneIds && !doneIds.has(scraped.id) && !stickyDone);
+    if (markFailed) row.youtubeMarkFailed = true;
     videos.push(row);
   }
 

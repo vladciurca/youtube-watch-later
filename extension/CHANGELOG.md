@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.2
+
+- New way to mark a video watched: open it at about 96% (`&t=`), play it muted for ~25 seconds to the pause point, then **pause before the end** and wait ~5 seconds. The old "jump to 4 s before the end and play out" method left YouTube at about 10% on long videos. A video that reaches the end is reported as "played to the end (YouTube may reset progress)".
+- A mark is no longer counted as done when the attempt runs. The next Watch Later scrape has to show 95%+; the popup says `attempted N (verifies on next sync)` and later `X confirmed watched on YouTube`.
+- Up to 3 attempts per video. A video still below 95% after 3 tries is flagged **Couldn't mark on YouTube** in the app (until you un-Done it or YouTube shows it as watched).
+- The old `doneSynced` list is cleared once (`markWatchedMigratedTo: "1.6.2"`), so videos that were wrongly treated as done on YouTube are retried automatically. New storage key: `doneMarkAttempts`.
+- Risk: below about 31 minutes, 96% falls in the last 60-75 seconds; shorter videos may still fail and will show the flag after 3 tries.
+
 ## 1.6.1
 
 - Retry manual **Marked done** videos whose latest YouTube scrape is still below 95%. A previous successful mark in this browser (`doneSynced`) no longer blocks them forever; that skip is only for videos the library already shows as Done (or sticky auto-Done waiting for the next scrape).

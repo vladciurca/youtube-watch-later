@@ -176,6 +176,27 @@ try {
   const movedLibrary = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
   assert.equal(movedLibrary.videos[0].watchedPct, 55);
   assert.equal(globalThis.__wlBlob.lists?.length ?? 0, 0);
+
+  // youtubeMarkFailedIds: the flag is stored for a Done video still < 95%,
+  // and a POST without the field keeps working.
+  globalThis.__wlBlob.store["watch-later/done.json"] = JSON.stringify({
+    version: 1,
+    updatedAt: "2026-10-26T11:34:00.000Z",
+    items: [{ id: KURT_ID, doneAt: "2026-10-26T11:34:00.000Z" }],
+  });
+  const flagged = await call("POST", {
+    headers: { "x-sync-secret": TEST_SECRET },
+    body: JSON.stringify({ ...progressed, youtubeMarkFailedIds: [KURT_ID, "bad", KURT_ID] }),
+  });
+  assert.equal(flagged.status, 200, JSON.stringify(flagged.body));
+  const flaggedLibrary = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
+  assert.equal(flaggedLibrary.videos.find((v) => v.id === KURT_ID).youtubeMarkFailed, true);
+  assert.equal(flaggedLibrary.videos[0].youtubeMarkFailed, undefined, "ids not in the list are not flagged");
+  const plain = await call("POST", {
+    headers: { "x-sync-secret": TEST_SECRET },
+    body: JSON.stringify(progressed),
+  });
+  assert.equal(plain.status, 200, "a POST without the field still works");
 } finally {
   if (previousSecret === undefined) delete process.env.SYNC_SECRET;
   else process.env.SYNC_SECRET = previousSecret;

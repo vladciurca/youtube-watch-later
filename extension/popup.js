@@ -100,9 +100,9 @@ function showScrapeAndMarking(job, markingCount) {
   const marking =
     describeMarkingStatus(job) ||
     (markingCount > 0 && (!job || job.state === "idle" || job.state === "running")
-      ? `Marking ${markingCount} watched…`
+      ? `Marking ${markingCount} on YouTube…`
       : job?.state === "running"
-        ? "Marking watched…"
+        ? "Marking on YouTube…"
         : "");
   if (marking) parts.push(marking);
   if (parts.length) setStatus(parts.join("\n"), lastScrapeKind || undefined);

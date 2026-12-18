@@ -230,9 +230,13 @@ export function describeSyncResult(result) {
   const stated = Number(result?.statedCount);
   const ofStated =
     Number.isFinite(stated) && stated > 0 ? ` of ${stated} stated` : " videos";
-  return result?.partial
-    ? `incomplete scrape (${scraped}${ofStated}) — the library kept previous entries and this does not count as a full sync`
-    : `scraped ${scraped}, ${dropped} marked Dropped`;
+  if (result?.partial) {
+    return `incomplete scrape (${scraped}${ofStated}) — the library kept previous entries and this does not count as a full sync`;
+  }
+  let text = `scraped ${scraped}, ${dropped} marked Dropped`;
+  if (result?.markConfirmed > 0) text += `, ${result.markConfirmed} confirmed watched on YouTube`;
+  if (result?.markFailed > 0) text += `, ${result.markFailed} couldn't be marked on YouTube`;
+  return text;
 }
 
 /**
@@ -343,11 +347,11 @@ export function recoverInterruptedState(auto, lockAt, now) {
   });
 }
 
-/** Replace a trailing "Marking N watched…" line with the finished Done-step text. */
+/** Replace a trailing "Marking N on YouTube…" line with the finished Done-step text. */
 export function appendDoneStepResult(auto, doneText) {
   const prev = auto || {};
   const last = prev.lastResult || {};
-  const base = String(last.text || "").replace(/\. Marking \d+ watched…$/, "");
+  const base = String(last.text || "").replace(/\. Marking (?:\d+ )?on YouTube…$/, "");
   const extra = String(doneText || "").trim();
   return {
     ...prev,
@@ -361,7 +365,7 @@ export function appendDoneStepResult(auto, doneText) {
 /** Text for the Done step, from the finished job. */
 export function describeDoneStep(job) {
   if (!job) return "Done step did not run";
-  const parts = [`${job.ok?.length ?? 0} marked watched`];
+  const parts = [`attempted ${job.ok?.length ?? 0} (verifies on next sync)`];
   if (job.skipped?.length) parts.push(`${job.skipped.length} skipped`);
   if (job.failed?.length) parts.push(`${job.failed.length} failed`);
   return `Done step: ${parts.join(", ")}`;
@@ -373,8 +377,8 @@ export function describeMarkingStatus(job) {
   if (job.state === "running") {
     const remaining = Math.max(0, (job.total ?? 0) - (job.index ?? 0));
     const n = remaining > 0 ? remaining : job.total;
-    if (!n) return "Marking watched…";
-    return `Marking ${n} watched…`;
+    if (!n) return "Marking on YouTube…";
+    return `Marking ${n} on YouTube…`;
   }
   return describeDoneStep(job);
 }
