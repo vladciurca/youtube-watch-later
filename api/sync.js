@@ -1,5 +1,6 @@
+import { doneIds } from "./_lib/done.mjs";
 import { authorizeSync, handleOptions, json, readJsonBody } from "./_lib/http.mjs";
-import { mergeWatchLaterLibrary, normalizeStatedCount } from "./_lib/merge.mjs";
+import { mergeWatchLaterLibrary, normalizeMarkFailedIds, normalizeStatedCount } from "./_lib/merge.mjs";
 import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary } from "./_lib/store.mjs";
 
 export default async function handler(req, res) {
@@ -40,6 +41,13 @@ export default async function handler(req, res) {
     // omit them and the merge behaves exactly as before.
     const statedCount = normalizeStatedCount(body.statedCount);
     const unavailableCount = normalizeStatedCount(body.unavailableCount);
+    // One Blob GET, shared by the merge (flag clearing) and both prunes below.
+    let done;
+    try {
+      done = await loadDone();
+    } catch {
+      done = undefined;
+    }
     const { library, stats } = mergeWatchLaterLibrary(
       existing.videos ?? [],
       scraped,
@@ -49,6 +57,10 @@ export default async function handler(req, res) {
         ...(statedCount != null ? { statedCount } : {}),
         ...(unavailableCount != null ? { unavailableCount } : {}),
         ...(body.paginationExhausted === true ? { paginationExhausted: true } : {}),
+        ...(done ? { doneIds: new Set(doneIds(done)) } : {}),
+        ...(Array.isArray(body.youtubeMarkFailedIds)
+          ? { youtubeMarkFailedIds: normalizeMarkFailedIds(body.youtubeMarkFailedIds) }
+          : {}),
       },
     );
     await saveLiveLibrary(library, undefined, {
@@ -56,12 +68,6 @@ export default async function handler(req, res) {
     });
     // Queue and Downloaded live in their own blobs. A sync rewrites them only
     // to drop videos that are now Done, and only when that list actually changes.
-    let done;
-    try {
-      done = await loadDone();
-    } catch {
-      done = undefined;
-    }
     const doneOption = done === undefined ? {} : { done };
     await pruneQueueForLibrary(library.videos, undefined, doneOption);
     await pruneDownloadedForLibrary(library.videos, undefined, doneOption);

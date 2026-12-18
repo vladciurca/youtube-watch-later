@@ -275,7 +275,7 @@ assert.equal(orphan.lastSuccessAt, NOW - 30 * H, "a killed run keeps the last fu
 assert.equal(recoverInterruptedState({ lastResult: { ok: true, text: "fine" } }, null, NOW), null);
 const scrapeLanded = recordAttempt(null, {
   ok: true,
-  text: "Sync: scraped 700, 3 marked Dropped. Marking 3 watched…",
+  text: "Sync: scraped 700, 3 marked Dropped. Marking 3 on YouTube…",
   now: NOW,
   trigger: "manual",
 });
@@ -283,17 +283,17 @@ const doneKilled = recoverInterruptedState(scrapeLanded, NOW - 1000, NOW + 5000)
 assert.equal(doneKilled.lastResult.ok, true, "a killed Done step keeps the scrape success");
 assert.match(doneKilled.lastResult.text, /scraped 700/);
 assert.match(doneKilled.lastResult.text, /Done step did not finish/);
-assert.ok(!/Marking 3 watched/.test(doneKilled.lastResult.text), "in-progress marking line is replaced");
+assert.ok(!/Marking 3 on YouTube/.test(doneKilled.lastResult.text), "in-progress marking line is replaced");
 assert.deepEqual(
   appendDoneStepResult(
-    { lastResult: { ok: true, text: "Sync: scraped 700, 3 marked Dropped. Marking 3 watched…" } },
-    "Done step: 3 marked watched",
+    { lastResult: { ok: true, text: "Sync: scraped 700, 3 marked Dropped. Marking 3 on YouTube…" } },
+    "Done step: attempted 3 (verifies on next sync)",
   ).lastResult,
-  { ok: true, text: "Sync: scraped 700, 3 marked Dropped. Done step: 3 marked watched" },
+  { ok: true, text: "Sync: scraped 700, 3 marked Dropped. Done step: attempted 3 (verifies on next sync)" },
 );
-assert.equal(describeMarkingStatus({ state: "running", total: 3, index: 0, ok: [], skipped: [], failed: [] }), "Marking 3 watched…");
-assert.equal(describeMarkingStatus({ state: "running", total: 3, index: 2, ok: ["a", "b"], skipped: [], failed: [] }), "Marking 1 watched…");
-assert.equal(describeMarkingStatus({ state: "finished", ok: ["a", "b"], skipped: [], failed: [] }), "Done step: 2 marked watched");
+assert.equal(describeMarkingStatus({ state: "running", total: 3, index: 0, ok: [], skipped: [], failed: [] }), "Marking 3 on YouTube…");
+assert.equal(describeMarkingStatus({ state: "running", total: 3, index: 2, ok: ["a", "b"], skipped: [], failed: [] }), "Marking 1 on YouTube…");
+assert.equal(describeMarkingStatus({ state: "finished", ok: ["a", "b"], skipped: [], failed: [] }), "Done step: attempted 2 (verifies on next sync)");
 assert.equal(describeMarkingStatus(null), "");
 const failedVisible = describeAutoStatus({
   enabled: true,
@@ -308,12 +308,16 @@ const failedVisible = describeAutoStatus({
 });
 assert.match(failedVisible, /rejected the sync secret \(401\)/);
 assert.match(failedVisible, /\(failed\)/);
-assert.equal(describeDoneStep({ ok: ["a", "b"], skipped: [1], failed: [] }), "Done step: 2 marked watched, 1 skipped");
+assert.equal(describeDoneStep({ ok: ["a", "b"], skipped: [1], failed: [] }), "Done step: attempted 2 (verifies on next sync), 1 skipped");
+assert.equal(describeDoneStep({ ok: ["a"], skipped: [], failed: [1, 2] }), "Done step: attempted 1 (verifies on next sync), 2 failed");
+assert.ok(!/marked watched/.test(describeDoneStep({ ok: ["a"], skipped: [], failed: [] })));
 assert.equal(describeDoneStep(null), "Done step did not run");
+assert.match(describeSyncResult({ scraped: 5, dropped: 0, markConfirmed: 2, markFailed: 1 }), /, 2 confirmed watched on YouTube, 1 couldn't be marked on YouTube$/);
+assert.equal(describeSyncResult({ scraped: 5, dropped: 0, markConfirmed: 0, markFailed: 0 }), "scraped 5, 0 marked Dropped");
 
 // wiring in the extension
 const manifest = JSON.parse(ext("manifest.json"));
-assert.equal(manifest.version, "1.6.1");
+assert.equal(manifest.version, "1.6.2");
 assert.deepEqual(manifest.permissions, ["storage", "tabs", "scripting", "alarms"]);
 const bg = ext("background.js");
 assert.match(bg, /chrome\.alarms\.create\(AUTO_ALARM, \{ delayInMinutes: 5, periodInMinutes: 60 \}\)/);
@@ -358,6 +362,6 @@ assert.equal(/AUTO_RUN_NOW/.test(popup), false);
 assert.match(popup, /describeAutoStatus/, "the popup shows the scheduling status, not just the last run");
 assert.match(popup, /hasSecret/);
 assert.match(popup, /resolveMarkDoneSetting/, "existing autoDoneEnabled is migrated");
-assert.match(popup, /Marking \$\{markingCount\} watched/);
+assert.match(popup, /Marking \$\{markingCount\} on YouTube/);
 
 console.log("auto-sync tests: 20 h catch-up, fresh/disabled/no-secret/running, force, 2 h + 20 h failure backoff, partial-not-success + partial streak cap, skip-reason records, nextDueAt agrees with shouldRunAuto, clock skew, state folding, popup status text, alarm/startup/tab-reload wiring ok");

@@ -230,6 +230,14 @@ export function VideoRow({ video, queue, done, downloaded, bare }: VideoRowProps
           {video.markedDone ? (
             <span className="status-pill marked-done">Marked done</span>
           ) : null}
+          {video.youtubeMarkFailed && isDone(video) ? (
+            <span
+              className="status-pill mark-failed"
+              title="Tried 3 times; YouTube still shows this below 95%. Mark it watched in the YouTube app."
+            >
+              Couldn't mark on YouTube
+            </span>
+          ) : null}
           {video.droppedAt ? (
             <span
               className="status-pill dropped"

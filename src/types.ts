@@ -51,6 +51,8 @@ export interface Video {
   droppedAt: string | null;
   /** Set client-side when the video is explicitly marked Done (server override). */
   markedDone?: boolean;
+  /** Set by the server after 3 failed YouTube marks (scrape still < 95%). */
+  youtubeMarkFailed?: boolean;
   /** Set client-side when the video is marked Downloaded (server list). */
   downloaded?: boolean;
   downloadedAt?: string | null;

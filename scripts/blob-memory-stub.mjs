@@ -4,7 +4,10 @@ function memory() {
 }
 
 export async function get(pathname) {
-  const raw = memory().store[pathname];
+  const slot = memory();
+  if (!slot.gets) slot.gets = [];
+  slot.gets.push(pathname);
+  const raw = slot.store[pathname];
   if (raw == null) return null;
   return { statusCode: 200, stream: new Blob([raw]).stream() };
 }

@@ -1038,6 +1038,10 @@ p {
   color: var(--almost);
 }
 
+.status-pill.mark-failed {
+  color: #d9a441;
+}
+
 .star-btn:disabled,
 .done-btn:disabled,
 .dl-btn:disabled,

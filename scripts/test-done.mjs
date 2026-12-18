@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mergeWatchLaterLibrary } from "../api/_lib/merge.mjs";
+import { mergeWatchLaterLibrary, normalizeMarkFailedIds } from "../api/_lib/merge.mjs";
 import {
   applyDoneOp,
   applyDoneOverrides,
@@ -164,6 +164,36 @@ assert.deepEqual(queueIds(await loadQueue(sdk)), [C]);
   ).library.videos;
   assert.equal(mid[0].watchedPct, 12);
   assert.ok(!("needsYouTubeMarkWatched" in mid[0]));
+}
+
+// youtubeMarkFailed flag
+{
+  const mk = (pct, extra = {}) => ({ id: A, title: "A", author: "x", durationSec: 600, watchedPct: pct, ...extra });
+  const merge = (prev, scrapedPct, options) =>
+    mergeWatchLaterLibrary(prev, [mk(scrapedPct)], T, options).library.videos[0];
+  const failed = [A];
+  const doneSet = new Set([A]);
+  // manual Done + scraped 10 + failed -> flag set
+  assert.equal(merge([mk(10)], 10, { youtubeMarkFailedIds: failed, doneIds: doneSet }).youtubeMarkFailed, true);
+  // scraped 96 -> cleared
+  assert.ok(!("youtubeMarkFailed" in merge([mk(10, { youtubeMarkFailed: true })], 96, { youtubeMarkFailedIds: failed, doneIds: doneSet })));
+  // undone (not in doneIds) -> cleared
+  assert.ok(!("youtubeMarkFailed" in merge([mk(10, { youtubeMarkFailed: true })], 10, { youtubeMarkFailedIds: failed, doneIds: new Set() })));
+  // sticky auto-Done (prev 97, scraped 10, not in doneIds) + failed -> set
+  assert.equal(merge([mk(97)], 10, { youtubeMarkFailedIds: failed, doneIds: new Set() }).youtubeMarkFailed, true);
+  // field absent: previous flag kept while Done and < 95, cleared at >= 95
+  assert.equal(merge([mk(10, { youtubeMarkFailed: true })], 10, { doneIds: doneSet }).youtubeMarkFailed, true);
+  assert.ok(!("youtubeMarkFailed" in merge([mk(10, { youtubeMarkFailed: true })], 97, { doneIds: doneSet })));
+  // doneIds undefined: no clearing on the "not Done" rule (sticky Done keeps it Done)
+  assert.equal(merge([mk(97)], 10, { youtubeMarkFailedIds: failed }).youtubeMarkFailed, true);
+  assert.ok(!("youtubeMarkFailed" in merge([mk(10)], 10, { youtubeMarkFailedIds: failed })), "not Done at all (no doneIds, not sticky): no flag");
+  // unknown id in the list is ignored
+  assert.ok(!("youtubeMarkFailed" in merge([mk(10)], 10, { youtubeMarkFailedIds: ["zzzzzzzzzzz"], doneIds: doneSet })));
+  // normalizeMarkFailedIds
+  assert.deepEqual(normalizeMarkFailedIds([A, A, "bad", 5, null, B]), [A, B]);
+  assert.deepEqual(normalizeMarkFailedIds("nope"), []);
+  const many = Array.from({ length: 6000 }, (_, i) => `m${String(i).padStart(10, "0")}`);
+  assert.equal(normalizeMarkFailedIds(many).length, 5000);
 }
 
 // API handler guards

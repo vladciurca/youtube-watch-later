@@ -224,6 +224,48 @@ try {
     JSON.parse(globalThis.__wlBlob.store["watch-later/queue.json"]).items,
     [],
   );
+
+  // youtubeMarkFailed flag: stored only when true, so repeating the same list
+  // is not a content change, and the done list is still read exactly once.
+  globalThis.__wlBlob.store["watch-later/done.json"] = JSON.stringify({
+    version: 1,
+    updatedAt: syncedAt,
+    items: [{ id: DONE, doneAt: syncedAt }],
+  });
+  const stuck = { ...scrape, videos: [{ ...scrape.videos[0], watchedPct: 10 }] };
+  const libraryPuts = () =>
+    globalThis.__wlBlob.puts.filter((key) => key === "watch-later/library.json").length;
+  const doneGets = () => globalThis.__wlBlob.gets?.filter((key) => key === "watch-later/done.json").length;
+  const post = (extra) =>
+    call(syncHandler, "POST", {
+      headers: { "x-sync-secret": SECRET },
+      body: JSON.stringify({ ...stuck, ...extra }),
+    });
+  await post({}); // settle on the sticky state first
+  globalThis.__wlBlob.puts = [];
+  const flagged = await post({ youtubeMarkFailedIds: [DONE] });
+  assert.equal(flagged.status, 200, JSON.stringify(flagged.body));
+  assert.equal(libraryPuts(), 1, "changing a flag does exactly one library PUT");
+  assert.equal(
+    JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0].youtubeMarkFailed,
+    true,
+  );
+  globalThis.__wlBlob.puts = [];
+  await post({ youtubeMarkFailedIds: [DONE] });
+  assert.equal(libraryPuts(), 0, "the same failed list does no library PUT");
+  await post({});
+  assert.equal(libraryPuts(), 0, "an older extension (no field) keeps the flag without a PUT");
+  await post({ youtubeMarkFailedIds: [] });
+  assert.equal(libraryPuts(), 1, "an empty list clears the flag with one PUT");
+  assert.equal(
+    "youtubeMarkFailed" in JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0],
+    false,
+  );
+  {
+    const before = doneGets();
+    await post({ youtubeMarkFailedIds: [DONE] });
+    assert.equal(doneGets() - before, 1, "one done.json GET per sync");
+  }
 } finally {
   if (previousSecret === undefined) delete process.env.SYNC_SECRET;
   else process.env.SYNC_SECRET = previousSecret;
@@ -233,5 +275,5 @@ try {
 }
 
 console.log(
-  "blob writes: reads do not list or put; unchanged sync skips the library; progress still puts once",
+  "blob writes: reads do not list or put; unchanged sync skips the library; progress still puts once; failed-mark flag puts only on change",
 );

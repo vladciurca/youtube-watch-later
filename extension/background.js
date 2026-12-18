@@ -19,10 +19,15 @@ import {
 import {
   finishJob,
   initialJob,
+  bumpMarkAttempt,
   mergeRegressedIds,
+  migrateMarkStorage,
+  pruneMarkAttempts,
+  reconcileMarkAttempts,
   recordResult,
   regressedDoneIds,
   selectDoneToSync,
+  watchUrlFor,
 } from "./done-sync.js";
 
 const WL_URL = "https://www.youtube.com/playlist?list=WL";
@@ -161,6 +166,7 @@ async function markResetDroppedDone() {
 }
 
 async function postSync(apiUrl, syncSecret, videos, resetDropped, syncMeta = {}) {
+  const failedIds = Array.isArray(syncMeta.youtubeMarkFailedIds) ? syncMeta.youtubeMarkFailedIds : null;
   const statedCount = Number(syncMeta.statedCount);
   const unavailableCount = Number(syncMeta.unavailableCount);
   const response = await fetch(`${apiUrl}/api/sync`, {
@@ -179,6 +185,8 @@ async function postSync(apiUrl, syncSecret, videos, resetDropped, syncMeta = {})
         : {}),
       ...(syncMeta.paginationExhausted === true ? { paginationExhausted: true } : {}),
       ...(resetDropped ? { resetDropped: true } : {}),
+      // Full list every time (empty included) so the server can clear flags.
+      ...(failedIds ? { youtubeMarkFailedIds: failedIds } : {}),
     }),
   });
   const payload = await response.json().catch(() => ({}));
@@ -214,10 +222,15 @@ async function performWatchLaterSync({ background = false } = {}) {
       throw new Error("No Watch Later videos were scraped.");
     }
     const resetDropped = await shouldResetDropped();
+    // Earlier marks only count once a later scrape shows >= 95% on YouTube.
+    const storedAttempts = await chrome.storage.local.get([ATTEMPTS_KEY]);
+    const reconciled = reconcileMarkAttempts(storedAttempts[ATTEMPTS_KEY], scraped.videos);
+    await chrome.storage.local.set({ [ATTEMPTS_KEY]: reconciled.attempts });
     const result = await postSync(apiUrl, syncSecret, scraped.videos, resetDropped, {
       statedCount: scraped.statedCount,
       unavailableCount: scraped.unavailableCount,
       paginationExhausted: scraped.paginationExhausted,
+      youtubeMarkFailedIds: reconciled.failedIds,
     });
     if (resetDropped && result.resetDropped === true) {
       await markResetDroppedDone();
@@ -233,6 +246,8 @@ async function performWatchLaterSync({ background = false } = {}) {
       paginationExhausted: scraped.paginationExhausted === true,
       resetDropped: result.resetDropped === true,
       clearedDropped: result.clearedDropped ?? 0,
+      markConfirmed: reconciled.confirmed.length,
+      markFailed: reconciled.failedIds.length,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -259,7 +274,7 @@ async function performWatchLaterSync({ background = false } = {}) {
 // ---------------------------------------------------------------------------
 
 const JOB_KEY = "doneSyncJob";
-const SYNCED_KEY = "doneSynced";
+const ATTEMPTS_KEY = "doneMarkAttempts";
 const SKIPPED_KEY = "doneSyncSkipped";
 const REGRESSED_KEY = "doneNeedsYouTubeMark";
 
@@ -278,7 +293,7 @@ async function loadRegressedIds() {
   const stored = await chrome.storage.local.get([REGRESSED_KEY]);
   return Array.isArray(stored[REGRESSED_KEY]) ? stored[REGRESSED_KEY] : [];
 }
-const PER_VIDEO_TIMEOUT_MS = 100000;
+const PER_VIDEO_TIMEOUT_MS = 150000; // meta 25 + ads 45 + play/buffer + settle 5
 const DEFAULT_WATCH_BASE = "https://www.youtube.com/watch";
 
 let jobActive = false;
@@ -296,12 +311,12 @@ async function previewDoneSync() {
   const [done, library, stored] = await Promise.all([
     fetchJson(`${apiUrl}/api/done`),
     fetchJson(`${apiUrl}/api/library`),
-    chrome.storage.local.get([SYNCED_KEY, SKIPPED_KEY, REGRESSED_KEY]),
+    chrome.storage.local.get([ATTEMPTS_KEY, SKIPPED_KEY, REGRESSED_KEY]),
   ]);
   const selection = selectDoneToSync({
     doneItems: done.items ?? [],
     videos: library.videos ?? [],
-    synced: stored[SYNCED_KEY] ?? {},
+    attempts: stored[ATTEMPTS_KEY] ?? {},
     skipped: stored[SKIPPED_KEY] ?? {},
     regressedIds: stored[REGRESSED_KEY] ?? [],
   });
@@ -347,11 +362,12 @@ async function runInWindow(win, videoId) {
   return injection?.result || { status: "error", detail: "no result" };
 }
 
-async function markVideoWatched(videoId, watchBase) {
+async function markVideoWatched(video, watchBase) {
+  const videoId = video.id;
   let windowId = null;
   const work = (async () => {
     const win = await chrome.windows.create({
-      url: `${watchBase}?v=${encodeURIComponent(videoId)}`,
+      url: watchUrlFor(watchBase, videoId, video.durationSec),
       type: "popup",
       focused: false,
       width: 420,
@@ -398,15 +414,27 @@ async function runDoneSync({ maxVideos = Infinity } = {}) {
   const [done, library, state] = await Promise.all([
     fetchJson(`${apiUrl}/api/done`),
     fetchJson(`${apiUrl}/api/library`),
-    chrome.storage.local.get([SYNCED_KEY, SKIPPED_KEY, REGRESSED_KEY]),
+    chrome.storage.local.get([ATTEMPTS_KEY, SKIPPED_KEY, REGRESSED_KEY]),
   ]);
   const { toSync: allToSync } = selectDoneToSync({
     doneItems: done.items ?? [],
     videos: library.videos ?? [],
-    synced: state[SYNCED_KEY] ?? {},
+    attempts: state[ATTEMPTS_KEY] ?? {},
     skipped: state[SKIPPED_KEY] ?? {},
     regressedIds: state[REGRESSED_KEY] ?? [],
   });
+  // Forget attempts for videos that are no longer Done / flagged, so an
+  // un-Done followed by a re-Done starts again from 0.
+  const keepIds = new Set([
+    ...(done.items ?? []).map((item) => (typeof item === "string" ? item : item?.id)),
+    ...(library.videos ?? []).filter((v) => v?.needsYouTubeMarkWatched === true).map((v) => v.id),
+    ...(state[REGRESSED_KEY] ?? []),
+  ]);
+  const attemptsNow = state[ATTEMPTS_KEY] ?? {};
+  const prunedAttempts = pruneMarkAttempts(attemptsNow, keepIds);
+  if (Object.keys(prunedAttempts).length !== Object.keys(attemptsNow).length) {
+    await chrome.storage.local.set({ [ATTEMPTS_KEY]: prunedAttempts });
+  }
   // Unattended runs cap how many videos they touch; the rest wait for the next run.
   const toSync = allToSync.slice(0, maxVideos);
 
@@ -418,7 +446,7 @@ async function runDoneSync({ maxVideos = Infinity } = {}) {
       if (cancelRequested) break;
       job = { ...job, current: { id: video.id, title: video.title }, cancelRequested };
       await saveJob(job);
-      const result = await markVideoWatched(video.id, watchBase);
+      const result = await markVideoWatched(video, watchBase);
       if (cancelRequested && result.status !== "ok") {
         // The tab was closed by Cancel; do not count it as a failure.
         job = { ...job, cancelRequested: true };
@@ -426,11 +454,11 @@ async function runDoneSync({ maxVideos = Infinity } = {}) {
       }
       job = recordResult(job, video, result);
       if (result.status === "ok") {
-        const current = await chrome.storage.local.get([SYNCED_KEY, REGRESSED_KEY]);
-        const remaining = (current[REGRESSED_KEY] ?? []).filter((id) => id !== video.id);
+        // "ok" only means the attempt ran. The next scrape confirms it, and
+        // REGRESSED_KEY is cleared by mergeRegressedIds once it shows >= 95%.
+        const current = await chrome.storage.local.get([ATTEMPTS_KEY]);
         await chrome.storage.local.set({
-          [SYNCED_KEY]: { ...(current[SYNCED_KEY] ?? {}), [video.id]: Date.now() },
-          [REGRESSED_KEY]: remaining,
+          [ATTEMPTS_KEY]: bumpMarkAttempt(current[ATTEMPTS_KEY], video.id, Date.now()),
         });
       } else if (["live", "unavailable", "private", "age_restricted"].includes(result.status)) {
         const current = await chrome.storage.local.get([SKIPPED_KEY]);
@@ -481,6 +509,11 @@ const AUTO_ENABLED_KEY = "autoSyncEnabled";
 const booted = (async () => {
   const stored = await chrome.storage.local.get([JOB_KEY, AUTO_STATE_KEY, AUTO_LOCK_KEY]);
   const job = stored[JOB_KEY];
+  const migration = migrateMarkStorage(await chrome.storage.local.get(["markWatchedMigratedTo"]));
+  if (migration) {
+    await chrome.storage.local.remove(migration.remove);
+    await chrome.storage.local.set(migration.set);
+  }
   if (job?.state === "running") {
     await chrome.storage.local.set({
       [JOB_KEY]: { ...job, state: "interrupted", current: null, finishedAt: Date.now() },
@@ -574,8 +607,8 @@ async function runAuto(trigger, { force = false, background = trigger !== "manua
           attemptDone = true;
         }
       }
-      if (markingCount > 0) text += `. Marking ${markingCount} watched…`;
-      else if (attemptDone) text += ". Marking watched…";
+      if (markingCount > 0) text += `. Marking ${markingCount} on YouTube…`;
+      else if (attemptDone) text += ". Marking on YouTube…";
 
       // Record the scrape before the Done step so a worker killed mid-mark
       // does not look like the upload never happened.
