@@ -1,5 +1,5 @@
 /* Watch Later offline cache: app shell, last library/done/queue/downloaded responses, thumbnails. */
-const VERSION = "wl-offline-v3";
+const VERSION = "wl-offline-v4";
 const SHELL = `${VERSION}-shell`;
 const DATA = `${VERSION}-data`;
 const THUMBS = `${VERSION}-thumbs`;
@@ -14,6 +14,8 @@ const PRECACHE = [
   "/icons/icon-180.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/icons/icon-192-maskable.png",
+  "/icons/icon-512-maskable.png",
   "/data/videos.json",
 ];
 
