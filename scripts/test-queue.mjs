@@ -1,3 +1,4 @@
+import "./test-env.mjs";
 import assert from "node:assert/strict";
 import { mergeWatchLaterLibrary } from "../api/_lib/merge.mjs";
 import {
@@ -15,6 +16,7 @@ import {
   saveLiveLibrary,
   saveQueue,
 } from "../api/_lib/store.mjs";
+import { createMemoryBackend } from "../api/_lib/storage-backend.mjs";
 
 const A = "aaaaaaaaaaa";
 const B = "bbbbbbbbbbb";
@@ -81,34 +83,22 @@ assert.ok(merged.library.videos.some((v) => v.id === B && v.droppedAt), "B is no
 assert.ok(!("queue" in merged.library) && merged.library.videos.every((v) => !("queued" in v)));
 
 function memorySdk() {
-  const files = new Map();
-  const puts = [];
-  return {
-    files,
-    puts,
-    async get(path) {
-      if (!files.has(path)) return null;
-      return {
-        statusCode: 200,
-        stream: new Blob([files.get(path)], { type: "application/json" }).stream(),
-      };
-    },
-    async put(path, body) {
-      puts.push(path);
-      files.set(path, body);
-      return { pathname: path };
-    },
-  };
+  // In-memory storage backend (same read/write-with-sha contract as GitHub).
+  const state = { store: {}, puts: [] };
+  return Object.assign(createMemoryBackend(state), {
+    puts: state.puts,
+    files: { get: (path) => state.store[path], has: (path) => path in state.store },
+  });
 }
 
-delete process.env.BLOB_READ_WRITE_TOKEN;
-await assert.rejects(() => loadQueue(), /BLOB_READ_WRITE_TOKEN/);
-await assert.rejects(() => saveQueue(emptyQueue()), /BLOB_READ_WRITE_TOKEN/);
-assert.equal(await pruneQueueForLibrary(videos), null, "prune never throws without a token");
+process.env.VERCEL = "1"; // a deployment without GitHub config: storage must fail loudly
+await assert.rejects(() => loadQueue(), /GITHUB_DATA_TOKEN/);
+await assert.rejects(() => saveQueue(emptyQueue()), /GITHUB_DATA_TOKEN/);
+assert.equal(await pruneQueueForLibrary(videos), null, "prune never throws without storage config");
 
-process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test_token_not_real";
+delete process.env.VERCEL;
 const sdk = memorySdk();
-assert.deepEqual(queueIds(await loadQueue(sdk)), [], "missing blob = empty queue");
+assert.deepEqual(queueIds(await loadQueue(sdk)), [], "missing local file = empty queue");
 await saveQueue(applyQueueOp(emptyQueue(), { type: "add", id: B }, T), sdk);
 await saveQueue(applyQueueOp(await loadQueue(sdk), { type: "add", id: A }, T), sdk);
 assert.deepEqual(queueIds(await loadQueue(sdk)), [B, A]);
@@ -159,8 +149,8 @@ function call(method, { headers = {}, body } = {}) {
   });
 }
 
-delete process.env.BLOB_READ_WRITE_TOKEN;
-assert.equal((await call("GET")).status, 503, "no storage = 503, UI degrades");
+process.env.VERCEL = "1"; // a deployment without GitHub config: storage must fail loudly
+assert.equal((await call("GET")).status, 503, "no storage config on Vercel = 503, UI degrades");
 assert.equal((await call("DELETE")).status, 405);
 assert.equal(
   (await call("POST", { headers: { host: "a.example", origin: "https://evil.example" }, body: { op: { type: "add", id: A } } })).status,

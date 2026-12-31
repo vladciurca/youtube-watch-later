@@ -1,7 +1,7 @@
 import { doneIds } from "./_lib/done.mjs";
 import { authorizeSync, handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { mergeWatchLaterLibrary, normalizeMarkFailedIds, normalizeStatedCount } from "./_lib/merge.mjs";
-import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary } from "./_lib/store.mjs";
+import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary, storageErrorStatus } from "./_lib/store.mjs";
 
 export default async function handler(req, res) {
   if (handleOptions(req, res)) return;
@@ -42,12 +42,9 @@ export default async function handler(req, res) {
     const statedCount = normalizeStatedCount(body.statedCount);
     const unavailableCount = normalizeStatedCount(body.unavailableCount);
     // One Blob GET, shared by the merge (flag clearing) and both prunes below.
-    let done;
-    try {
-      done = await loadDone();
-    } catch {
-      done = undefined;
-    }
+    // A sync must not run while the Done overrides are unreadable: a storage
+    // read/config error fails the sync (caught below) instead of dropping them.
+    const done = await loadDone();
     const { library, stats } = mergeWatchLaterLibrary(
       existing.videos ?? [],
       scraped,
@@ -74,7 +71,7 @@ export default async function handler(req, res) {
     json(res, 200, { ok: true, ...stats, syncedAt });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sync failed";
-    const status = message.includes("BLOB_READ_WRITE_TOKEN") ? 503 : 500;
+    const status = storageErrorStatus(error);
     json(res, status, { error: message });
   }
 }

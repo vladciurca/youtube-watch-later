@@ -3,7 +3,7 @@ import { handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { applyQueueOp } from "./_lib/queue.mjs";
 import { isVideoId } from "./_lib/queue.mjs";
 import { applyDownloadedOp } from "./_lib/downloaded.mjs";
-import { loadDone, loadDownloaded, loadExistingLibrary, loadQueue, saveDone, saveDownloaded, saveQueue } from "./_lib/store.mjs";
+import { loadDone, loadDownloaded, loadExistingLibrary, loadQueue, saveDone, saveDownloaded, saveQueue, storageErrorStatus } from "./_lib/store.mjs";
 
 function view(done) {
   return { ok: true, updatedAt: done.updatedAt, items: done.items, ids: doneIds(done) };
@@ -61,8 +61,10 @@ export default async function handler(req, res) {
 
     const current = await loadDone();
     const next = applyDoneOp(current, op);
+    // Respond with what was stored: after a conflict retry that includes the concurrent writer's change.
+    let stored = next;
     if (next.items.length !== current.items.length) {
-      await saveDone(next, undefined, { previous: current });
+      stored = (await saveDone(next, undefined, { previous: current })).document ?? next;
     }
 
     // Marking done also takes the video off the Queue and clears Downloaded.
@@ -86,9 +88,9 @@ export default async function handler(req, res) {
         // GET /api/downloaded prunes Done videos anyway.
       }
     }
-    json(res, 200, view(next));
+    json(res, 200, view(stored));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Done failed";
-    json(res, message.includes("BLOB_READ_WRITE_TOKEN") ? 503 : 500, { error: message });
+    json(res, storageErrorStatus(error), { error: message });
   }
 }
