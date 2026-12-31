@@ -92,7 +92,7 @@ How it works (`api/_lib/store.mjs`, `api/_lib/github-store.mjs`):
 - `SYNC_SECRET` — required on `POST /api/sync` via `X-Sync-Secret`
 - `GITHUB_DATA_TOKEN` — fine-grained token with **Contents: read and write** on the data repo only
 - `GITHUB_DATA_REPO` — `owner/name`, e.g. `vladciurca/youtube-watch-later-data`
-- `GITHUB_DATA_BRANCH` — optional. Production defaults to `main`; **preview deployments default to `preview`** and refuse `main` unless `GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW=1`
+- `GITHUB_DATA_BRANCH` — optional. Production defaults to `main`; **preview deployments default to `preview`** and refuse `main` (and `GITHUB_DATA_LIVE_BRANCH`, default `main`, if production uses another branch) unless `GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW=1`
 - `GITHUB_DATA_PREFIX` — optional folder inside the data repo (default: repo root)
 
 On any Vercel deployment, a missing `GITHUB_DATA_TOKEN` or `GITHUB_DATA_REPO` makes every storage call fail with a 503 configuration error. There is no silent fallback to local files there. Without GitHub config outside Vercel (local runs, tests, `vercel dev`), storage uses local files under `.data/` (or `WL_DATA_DIR`), where a missing file reads as an empty document.

@@ -42,12 +42,9 @@ export default async function handler(req, res) {
     const statedCount = normalizeStatedCount(body.statedCount);
     const unavailableCount = normalizeStatedCount(body.unavailableCount);
     // One Blob GET, shared by the merge (flag clearing) and both prunes below.
-    let done;
-    try {
-      done = await loadDone();
-    } catch {
-      done = undefined;
-    }
+    // A sync must not run while the Done overrides are unreadable: a storage
+    // read/config error fails the sync (caught below) instead of dropping them.
+    const done = await loadDone();
     const { library, stats } = mergeWatchLaterLibrary(
       existing.videos ?? [],
       scraped,

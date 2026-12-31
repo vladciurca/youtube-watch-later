@@ -399,6 +399,51 @@ const ids = (d) => d.items.map((item) => item.id);
   }
 }
 
+// ---- preview refuses the production branch when it is not "main" (GITHUB_DATA_LIVE_BRANCH)
+{
+  const base = { GITHUB_DATA_TOKEN: "t", GITHUB_DATA_REPO: REPO, VERCEL_ENV: "preview" };
+  assert.throws(
+    () => githubConfigFromEnv({ ...base, GITHUB_DATA_BRANCH: "data", GITHUB_DATA_LIVE_BRANCH: "data" }),
+    (error) => error instanceof StorageConfigError && /live data branch \(data\)/.test(error.message),
+  );
+  assert.equal(
+    githubConfigFromEnv({ ...base, GITHUB_DATA_BRANCH: "data", GITHUB_DATA_LIVE_BRANCH: "data", GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW: "1" }).branch,
+    "data",
+  );
+  assert.equal(githubConfigFromEnv({ ...base, GITHUB_DATA_BRANCH: "data" }).branch, "data", "not the live branch: fine");
+  assert.equal(githubConfigFromEnv({ ...base, GITHUB_DATA_LIVE_BRANCH: "data" }).branch, "preview");
+  // production is never affected
+  assert.equal(githubConfigFromEnv({ ...base, VERCEL_ENV: "production", GITHUB_DATA_BRANCH: "data", GITHUB_DATA_LIVE_BRANCH: "data" }).branch, "data");
+}
+
+// ---- the ETag cache works across separate store calls (backend cached per configuration)
+{
+  const gh = fakeGithub({ "watch-later/done.json": doc([{ id: A, doneAt: null }]) });
+  __setStoreBackendForTests(null, { sleep: noSleep });
+  process.env.VERCEL = "1";
+  process.env.VERCEL_ENV = "production";
+  process.env.GITHUB_DATA_TOKEN = TOKEN;
+  process.env.GITHUB_DATA_REPO = REPO;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = gh.fetch;
+  try {
+    const first = await loadDone();
+    const second = await loadDone();
+    assert.deepEqual(ids(second), ids(first));
+    const gets = gh.calls.filter((c) => c.method === "GET");
+    assert.equal(gets.length, 2);
+    assert.equal(gets[0].headers.get("if-none-match"), null);
+    assert.ok(gets[1].headers.get("if-none-match"), "second store call revalidates with If-None-Match");
+    assert.deepEqual(ids(second), [A], "a 304 still yields the document");
+    // a different configuration gets its own backend (no stale cache from the old branch/repo)
+    process.env.GITHUB_DATA_PREFIX = "other";
+    await assert.rejects(() => loadDone(), /not found/);
+  } finally {
+    globalThis.fetch = previousFetch;
+    for (const key of ["VERCEL", "VERCEL_ENV", "GITHUB_DATA_TOKEN", "GITHUB_DATA_REPO", "GITHUB_DATA_PREFIX"]) delete process.env[key];
+  }
+}
+
 console.log(
-  "github store: sha read/write, ETag 304, 404 is an error with no write, 409/422 conflicts re-applied on fresh data, bounded retries, token redaction, timeouts, preview branch safety",
+  "github store: sha read/write, ETag 304, 404 is an error with no write, 409/422 conflicts re-applied on fresh data, bounded retries, token redaction, timeouts, preview branch safety (incl. GITHUB_DATA_LIVE_BRANCH), ETag cache across store calls",
 );

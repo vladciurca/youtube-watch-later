@@ -73,13 +73,13 @@ const ids = (doc) => doc.items.map((item) => item.id);
   };
 
   const before = JSON.stringify(state.store);
-  const dry = await runImport({ backend, sources, dryRun: true });
+  const dry = await runImport({ backend, sources, dryRun: true, init: true });
   assert.equal(JSON.stringify(state.store), before, "--dry-run writes nothing");
   assert.equal(state.puts.length, 0);
   assert.equal(dry.library.dryRun, true);
   assert.equal(dry.downloaded.action, "create");
 
-  const results = await runImport({ backend, sources });
+  const results = await runImport({ backend, sources, init: true });
   const library = JSON.parse(state.store["watch-later/library.json"]);
   const m = byId(library);
   assert.ok(isDoneVideo(m[A]), "A reached 96% in the Blob copy: stays Done after import");
@@ -102,7 +102,7 @@ const ids = (doc) => doc.items.map((item) => item.id);
 
   // a second run changes nothing
   state.puts.length = 0;
-  await runImport({ backend, sources });
+  await runImport({ backend, sources, init: true });
   assert.equal(state.puts.length, 0, "re-running the import is a no-op");
 }
 
@@ -137,7 +137,7 @@ const ids = (doc) => doc.items.map((item) => item.id);
   assert.deepEqual(ids(JSON.parse(state.store["watch-later/queue.json"])), [C], "replace is a straight copy");
 }
 
-// ---- GitHub-style 404 on the target means "create"; other read errors abort
+// ---- GitHub-style 404 on the target: only --init creates; other read errors abort
 {
   const writes = [];
   const backend404 = {
@@ -149,8 +149,13 @@ const ids = (doc) => doc.items.map((item) => item.id);
       return { sha: "new" };
     },
   };
-  await runImport({ backend: backend404, sources: { done: list([{ id: A, doneAt: null }], null) } });
-  assert.deepEqual(writes, [{ path: "watch-later/done.json", sha: null }]);
+  await assert.rejects(
+    () => runImport({ backend: backend404, sources: { done: list([{ id: A, doneAt: null }], null) } }),
+    /target file\(s\) not found: watch-later\/done\.json.*--init/,
+  );
+  assert.equal(writes.length, 0, "a missing target (wrong prefix?) creates nothing without --init");
+  await runImport({ backend: backend404, sources: { done: list([{ id: A, doneAt: null }], null) }, init: true });
+  assert.ok(writes.some((w) => w.path === "watch-later/done.json" && w.sha === null), "--init creates the missing files");
 
   const backend500 = { ...backend404, read: async () => { throw new ReadError("GitHub read failed (HTTP 500)", 500); } };
   writes.length = 0;
@@ -209,6 +214,56 @@ const ids = (doc) => doc.items.map((item) => item.id);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+// ---- --mode replace refuses a newer target unless --force
+{
+  const mk = () => ({
+    store: {
+      "watch-later/library.json": JSON.stringify({ live: true, syncedAt: "2026-12-20T00:00:00.000Z", videos: [v(A, 99)] }),
+      "watch-later/done.json": JSON.stringify(list([{ id: A, doneAt: "2026-12-10T00:00:00.000Z" }], "2026-12-20T00:00:00.000Z")),
+    },
+    puts: [],
+  });
+  const older = {
+    library: { live: true, syncedAt: "2026-11-01T00:00:00.000Z", videos: [v(A, 5)] },
+    done: list([], "2026-11-01T00:00:00.000Z"),
+  };
+  const state = mk();
+  const refused = await runImport({ backend: createMemoryBackend(state), sources: older, mode: "replace" });
+  assert.equal(state.puts.length, 0, "replace never overwrites a newer target");
+  assert.equal(refused.library.refused, true);
+  assert.equal(refused.done.refused, true);
+  assert.ok(isDoneVideo(JSON.parse(state.store["watch-later/library.json"]).videos[0]));
+  await runImport({ backend: createMemoryBackend(state), sources: older, mode: "replace", force: true });
+  assert.equal(JSON.parse(state.store["watch-later/library.json"]).videos[0].watchedPct, 5, "--force overwrites");
+  const state2 = mk();
+  await runImport({
+    backend: createMemoryBackend(state2),
+    sources: { library: { live: true, syncedAt: "2026-12-30T00:00:00.000Z", videos: [v(B, 1)] } },
+    mode: "replace",
+  });
+  assert.equal(JSON.parse(state2.store["watch-later/library.json"]).videos[0].id, B, "an older target is replaced without --force");
+}
+
+// ---- merge: older-only videos are appended as dropped when the target is newer
+{
+  const target = { live: true, count: 1, syncedAt: "2026-12-20T00:00:00.000Z", videos: [v(B, 10)] };
+  const incoming = {
+    live: true,
+    count: 3,
+    syncedAt: "2026-11-01T00:00:00.000Z",
+    videos: [v(A, 98), v(C, 20), v(D, 30, { droppedAt: "2026-10-01T00:00:00.000Z" })],
+  };
+  const { library, report } = mergeLibrariesNeverUndone(target, incoming);
+  const m = byId(library);
+  assert.equal(m[C].droppedAt, target.syncedAt, "older-only video comes in dropped, not active");
+  assert.deepEqual(report.appendedAsDropped, [C]);
+  assert.ok(isDoneVideo(m[A]), "never un-Done");
+  assert.equal(m[A].droppedAt, null, "a Done video is not dropped");
+  assert.equal(m[D].droppedAt, "2026-10-01T00:00:00.000Z", "an existing drop stamp is kept");
+  const back = mergeLibrariesNeverUndone(incoming, target);
+  assert.equal(byId(back.library)[B].droppedAt, null, "incoming newer: target-only videos are untouched");
 }
 
 console.log("import: library merge never un-Dones, done.json union with un-Done report, queue/downloaded union unless target changed, dry run, init, Blob read-only, offline-cache files");

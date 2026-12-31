@@ -122,12 +122,33 @@ async function readTarget(backend, path) {
   }
 }
 
+function stamp(value, key) {
+  const t = Date.parse(value?.[key] || "");
+  return Number.isFinite(t) ? t : -Infinity;
+}
+
+/** True when the stored target carries a newer syncedAt (library) / updatedAt (lists) than the source. */
+function targetIsNewer(name, targetValue, incoming) {
+  const key = name === "library" ? "syncedAt" : "updatedAt";
+  return stamp(targetValue, key) > stamp(incoming, key);
+}
+
 /** What to write for one document. Returns { next | null, report }. */
-export function planDocument(name, target, incoming, { mode = "merge", init = false } = {}) {
+export function planDocument(name, target, incoming, { mode = "merge", init = false, force = false } = {}) {
   const spec = DOCS[name];
+  if (target.missing && !init) {
+    // A wrong GITHUB_DATA_PREFIX / branch must not silently create a parallel data set.
+    return { next: null, report: { action: "missing target (use --init to create it)", missingTarget: true } };
+  }
   if (incoming == null) {
     if (target.missing && init) return { next: spec.empty(), report: { action: "create-empty" } };
     return { next: null, report: { action: target.missing ? "missing (no source)" : "unchanged (no source)" } };
+  }
+  if (mode === "replace" && !target.missing && !force && targetIsNewer(name, target.value, incoming)) {
+    return {
+      next: null,
+      report: { action: "refused: target is newer than the source (use --force to overwrite)", refused: true },
+    };
   }
   if (target.missing || mode === "replace") {
     return { next: incoming, report: { action: target.missing ? "create" : "replace" } };
@@ -150,15 +171,29 @@ export function planDocument(name, target, incoming, { mode = "merge", init = fa
  * into `backend`. Every source is read and validated before this runs, so a
  * failed source read never leads to a partial import.
  */
-export async function runImport({ backend, sources, mode = "merge", dryRun = false, init = false, label = "import" }) {
+export async function runImport({ backend, sources, mode = "merge", dryRun = false, init = false, force = false, label = "import" }) {
   if (mode !== "merge" && mode !== "replace") throw new Error(`unknown --mode ${mode}`);
   const results = {};
+  // Check every target first: a missing file stops the whole import before anything is written.
+  if (!init) {
+    const missing = [];
+    for (const name of NAMES) {
+      if (sources[name] == null) continue;
+      if ((await readTarget(backend, DOCS[name].path)).missing) missing.push(DOCS[name].path);
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `target file(s) not found: ${missing.join(", ")}. Check GITHUB_DATA_REPO / --branch / GITHUB_DATA_PREFIX, ` +
+          "or pass --init to create them.",
+      );
+    }
+  }
   for (const name of NAMES) {
     const { path } = DOCS[name];
     let outcome;
     for (let attempt = 0; attempt < 4; attempt++) {
       const target = await readTarget(backend, path);
-      const { next, report } = planDocument(name, target, sources[name] ?? null, { mode, init });
+      const { next, report } = planDocument(name, target, sources[name] ?? null, { mode, init, force });
       const same = next != null && !target.missing && stableStringify(next) === stableStringify(target.value);
       if (next == null || same) {
         outcome = { ...report, written: false, ...(same ? { action: `${report.action} (no change)` } : {}) };
@@ -199,6 +234,7 @@ function parseArgs(argv) {
     else if (arg === "--mode") args.mode = value();
     else if (arg === "--dry-run") args.dryRun = true;
     else if (arg === "--init") args.init = true;
+    else if (arg === "--force") args.force = true;
     else if (arg.startsWith("--") && NAMES.includes(arg.slice(2))) args.files[arg.slice(2)] = value();
     else if (arg === "--help" || arg === "-h") args.help = true;
     else throw new Error(`unknown argument ${arg}`);
@@ -212,7 +248,8 @@ Sources (pick one, or none with --init):
   --from-dir <dir>            <dir>/library.json, done.json, queue.json, downloaded.json (any subset)
   --library <file> --done <file> --queue <file> --downloaded <file>
 Options:
-  --init                      create missing target files with empty documents
+  --init                      create missing target files (otherwise a missing target file stops the import)
+  --force                     with --mode replace: overwrite a target that is newer than the source
   --mode merge                (default) never un-Done; union of Done/Queue/Downloaded ids
   --mode replace              write the source documents as they are
   --dry-run                   print the plan, write nothing
@@ -245,6 +282,7 @@ async function main() {
     mode: args.mode,
     dryRun: args.dryRun,
     init: args.init,
+    force: args.force,
     label: args.fromBlob ? "import from Blob" : hasFiles ? "import from files" : "init",
   });
   console.log(`${args.dryRun ? "[dry run] " : ""}${repo}@${args.branch}`);

@@ -47,7 +47,16 @@ export const DOCUMENT_PATHS = [LIBRARY_PATH, DONE_PATH, QUEUE_PATH, DOWNLOADED_P
 export const LIBRARY_SYNCED_AT_REFRESH_MS = 18 * 60 * 60 * 1000;
 
 export const MAX_WRITE_ATTEMPTS = 5;
-const BACKOFF_MS = 100;
+// Exponential backoff between conflict retries: 250ms * 2^n plus jitter, capped.
+// Keeps a normal race (or brief GitHub read-after-write lag) from becoming a 503.
+export const BACKOFF_BASE_MS = 250;
+export const BACKOFF_CAP_MS = 4_000;
+export const BACKOFF_BUDGET_MS = 9_000;
+
+export function conflictBackoffMs(attempt, random = Math.random()) {
+  const exp = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** attempt);
+  return Math.min(BACKOFF_CAP_MS, exp + Math.floor(random * BACKOFF_BASE_MS));
+}
 
 export { ConflictError, ReadError, StorageConfigError, StorageConflictError };
 
@@ -79,10 +88,27 @@ export function backendFromEnv(env = process.env) {
   return createFileBackend(env.WL_DATA_DIR || join(process.cwd(), ".data"));
 }
 
+// One backend per configuration, so the GitHub backend's ETag cache survives
+// across store calls (a 304 revalidation is free against the rate limit).
+const backendCache = new Map();
+
+function cachedBackendFromEnv(env = process.env) {
+  const github = githubConfigFromEnv(env);
+  if (!github) return backendFromEnv(env);
+  const key = JSON.stringify([github.token, github.repo, github.branch, github.prefix]);
+  let backend = backendCache.get(key);
+  if (!backend) {
+    backend = createGithubBackend(github);
+    backendCache.clear(); // only the current configuration is ever live
+    backendCache.set(key, backend);
+  }
+  return backend;
+}
+
 function backendFor(override) {
   if (override) return override;
   if (testBackend) return testBackend;
-  return backendFromEnv();
+  return cachedBackendFromEnv();
 }
 
 /** HTTP status for a storage error: 503 for config / give-up errors, 500 otherwise. */
@@ -144,6 +170,7 @@ const sleepDefault = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function commit(backend, path, { previous, next, parse, unchanged, rebase, sleep }) {
   const pause = sleep ?? testSleep ?? sleepDefault;
   let sha = knownSha(previous, path);
+  const startedAt = Date.now();
   for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
     let theirs;
     let candidate;
@@ -172,7 +199,10 @@ async function commit(backend, path, { previous, next, parse, unchanged, rebase,
       return { pathname: path, sha: written?.sha ?? null, document: candidate };
     } catch (error) {
       if (!(error instanceof ConflictError)) throw error;
-      await pause(BACKOFF_MS * (attempt + 1) + Math.floor(Math.random() * BACKOFF_MS));
+      if (attempt === MAX_WRITE_ATTEMPTS - 1) break;
+      const remaining = BACKOFF_BUDGET_MS - (Date.now() - startedAt);
+      if (remaining <= 0) break;
+      await pause(Math.min(conflictBackoffMs(attempt), remaining));
     }
   }
   throw new StorageConflictError(

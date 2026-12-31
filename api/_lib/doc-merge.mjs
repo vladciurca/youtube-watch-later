@@ -167,10 +167,19 @@ export function mergeLibrariesNeverUndone(target, incoming) {
     if (other && isDoneVideo(other) && !isDoneVideo(video)) report.keptDoneFromOther.push(video.id);
     videos.push(merged);
   }
+  // Videos only the older copy has: when the target is the newer copy they may
+  // have left Watch Later since, so they come in as dropped (never active). Done stays Done.
+  const droppedStamp = !incomingNewer && Number.isFinite(syncedTime(target)) ? target.syncedAt : null;
+  report.appendedAsDropped = [];
   for (const video of videosOf(secondary)) {
     if (seen.has(video.id)) continue;
     seen.add(video.id);
-    videos.push(video);
+    if (!incomingNewer && droppedStamp && !video.droppedAt && !isDoneVideo(video)) {
+      videos.push({ ...video, droppedAt: droppedStamp });
+      report.appendedAsDropped.push(video.id);
+    } else {
+      videos.push(video);
+    }
   }
   for (const video of videos) {
     if (targetIds.has(video.id)) report.kept += 1;

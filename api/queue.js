@@ -102,10 +102,11 @@ export default async function handler(req, res) {
 
     const current = await loadQueue();
     const next = applyQueueOp(current, op);
+    let stored = next;
     if (next !== current && JSON.stringify(next.items) !== JSON.stringify(current.items)) {
-      await saveQueue(next, undefined, { previous: current });
+      stored = (await saveQueue(next, undefined, { previous: current })).document ?? next;
     }
-    json(res, 200, view(next));
+    json(res, 200, view(stored));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Queue failed";
     json(res, storageErrorStatus(error), { error: message });

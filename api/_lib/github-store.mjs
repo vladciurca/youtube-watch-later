@@ -38,9 +38,10 @@ export function githubConfigFromEnv(env = process.env) {
   }
   const preview = env.VERCEL_ENV === "preview";
   const branch = clean(env.GITHUB_DATA_BRANCH) || (preview ? "preview" : "main");
-  if (preview && branch === "main" && env.GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW !== "1") {
+  const liveBranch = clean(env.GITHUB_DATA_LIVE_BRANCH) || "main";
+  if (preview && (branch === "main" || branch === liveBranch) && env.GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW !== "1") {
     throw new StorageConfigError(
-      "Storage config error: this preview deployment would read and write the live data branch (main). " +
+      `Storage config error: this preview deployment would read and write the live data branch (${branch}). ` +
         "Set GITHUB_DATA_BRANCH=preview (or GITHUB_DATA_ALLOW_MAIN_FROM_PREVIEW=1 to allow it on purpose).",
     );
   }

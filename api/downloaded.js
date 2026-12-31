@@ -93,10 +93,11 @@ export default async function handler(req, res) {
 
     const current = await loadDownloaded();
     const next = applyDownloadedOp(current, op);
+    let stored = next;
     if (next.items.length !== current.items.length) {
-      await saveDownloaded(next, undefined, { previous: current });
+      stored = (await saveDownloaded(next, undefined, { previous: current })).document ?? next;
     }
-    json(res, 200, view(next));
+    json(res, 200, view(stored));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Downloaded failed";
     json(res, storageErrorStatus(error), { error: message });
