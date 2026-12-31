@@ -1,7 +1,11 @@
+import "./test-env.mjs";
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { __setStoreBackendForTests } from "../api/_lib/store.mjs";
+import { createMemoryBackend } from "../api/_lib/storage-backend.mjs";
 
-await register("./blob-stub-hooks.mjs", import.meta.url);
+// The real handlers run against an in-memory backend (same read/write-with-sha
+// contract as the GitHub backend), so no network and no production data.
+__setStoreBackendForTests(createMemoryBackend(() => globalThis.__wlStore));
 
 const { default: libraryHandler } = await import("../api/library.js");
 const { default: queueHandler } = await import("../api/queue.js");
@@ -85,10 +89,8 @@ function call(handler, method, { headers = {}, body } = {}) {
 }
 
 const previousSecret = process.env.SYNC_SECRET;
-const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
 process.env.SYNC_SECRET = SECRET;
-process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test_token_not_real";
-globalThis.__wlBlob = {
+globalThis.__wlStore = {
   store: {
     "watch-later/library.json": JSON.stringify(library),
     "watch-later/queue.json": JSON.stringify(queue),
@@ -96,42 +98,42 @@ globalThis.__wlBlob = {
     "watch-later/done.json": JSON.stringify(done),
   },
   puts: [],
-  lists: [],
+  gets: [],
 };
 
 try {
   const live = await call(libraryHandler, "GET");
   assert.equal(live.status, 200);
   assert.equal(live.body.videos[0].id, DONE);
-  assert.equal(globalThis.__wlBlob.lists.length, 0, "library get must not list");
-  assert.equal(globalThis.__wlBlob.puts.length, 0, "library get must not put");
+  assert.deepEqual(globalThis.__wlStore.gets, ["watch-later/library.json"], "library get reads only the library, once");
+  assert.equal(globalThis.__wlStore.puts.length, 0, "library get must not put");
 
   const queued = await call(queueHandler, "GET");
   assert.equal(queued.status, 200);
   assert.deepEqual(queued.body.ids, [DONE], "GET queue is read-only and still returns stored ids");
-  assert.equal(globalThis.__wlBlob.puts.length, 0, "GET queue must not put, even to prune Done");
-  assert.equal(globalThis.__wlBlob.lists.length, 0, "GET queue must not list");
+  assert.equal(globalThis.__wlStore.puts.length, 0, "GET queue must not put, even to prune Done");
+  assert.deepEqual(globalThis.__wlStore.gets.slice(1), ["watch-later/queue.json"], "GET queue reads only the queue");
 
   const marks = await call(downloadedHandler, "GET");
   assert.equal(marks.status, 200);
   assert.deepEqual(marks.body.ids, [DONE]);
-  assert.equal(globalThis.__wlBlob.puts.length, 0, "GET downloaded must not put");
-  assert.equal(globalThis.__wlBlob.lists.length, 0, "GET downloaded must not list");
+  assert.equal(globalThis.__wlStore.puts.length, 0, "GET downloaded must not put");
+  assert.deepEqual(globalThis.__wlStore.gets.slice(2), ["watch-later/downloaded.json"], "GET downloaded reads only its file");
 
-  delete globalThis.__wlBlob.store["watch-later/library.json"];
+  delete globalThis.__wlStore.store["watch-later/library.json"];
+  globalThis.__wlStore.gets = [];
   const missingLibrary = await call(libraryHandler, "GET");
   assert.equal(missingLibrary.status, 404);
-  assert.equal(globalThis.__wlBlob.lists.length, 1, "a missing library may list once to recover a suffix blob");
-  assert.equal(globalThis.__wlBlob.puts.length, 0);
-  const listsBeforeQueue = globalThis.__wlBlob.lists.length;
+  assert.deepEqual(globalThis.__wlStore.gets, ["watch-later/library.json"], "a missing library is one read, no recovery scan");
+  assert.equal(globalThis.__wlStore.puts.length, 0);
   await call(queueHandler, "GET");
   await call(downloadedHandler, "GET");
-  assert.equal(
-    globalThis.__wlBlob.lists.length,
-    listsBeforeQueue,
-    "queue and downloaded reads must not list when the library object is missing",
+  assert.deepEqual(
+    globalThis.__wlStore.gets.slice(1),
+    ["watch-later/queue.json", "watch-later/downloaded.json"],
+    "queue and downloaded reads do not touch the library when it is missing",
   );
-  assert.equal(globalThis.__wlBlob.puts.length, 0);
+  assert.equal(globalThis.__wlStore.puts.length, 0);
 
   const unfinished = {
     ...library,
@@ -145,9 +147,9 @@ try {
       },
     ],
   };
-  globalThis.__wlBlob.store["watch-later/library.json"] = JSON.stringify(unfinished);
-  globalThis.__wlBlob.lists = [];
-  globalThis.__wlBlob.puts = [];
+  globalThis.__wlStore.store["watch-later/library.json"] = JSON.stringify(unfinished);
+  globalThis.__wlStore.gets = [];
+  globalThis.__wlStore.puts = [];
 
   const scrape = {
     videos: [
@@ -172,13 +174,12 @@ try {
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.equal(first.body.partial, false);
   assert.equal(
-    globalThis.__wlBlob.puts.length,
+    globalThis.__wlStore.puts.length,
     0,
-    `unchanged progress must not put, puts=${JSON.stringify(globalThis.__wlBlob.puts)}`,
+    `unchanged progress must not put, puts=${JSON.stringify(globalThis.__wlStore.puts)}`,
   );
-  assert.equal(globalThis.__wlBlob.lists.length, 0);
   assert.equal(
-    JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0].publishedAt,
+    JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]).videos[0].publishedAt,
     "2026-11-01T00:00:00.000Z",
     "a drifted timestamp for the same label is not stored",
   );
@@ -188,8 +189,7 @@ try {
     body: JSON.stringify(scrape),
   });
   assert.equal(second.status, 200, JSON.stringify(second.body));
-  assert.equal(globalThis.__wlBlob.puts.length, 0, "repeat sync of the same scrape must not put");
-  assert.equal(globalThis.__wlBlob.lists.length, 0);
+  assert.equal(globalThis.__wlStore.puts.length, 0, "repeat sync of the same scrape must not put");
 
   const moved = await call(syncHandler, "POST", {
     headers: { "x-sync-secret": SECRET },
@@ -199,12 +199,11 @@ try {
     }),
   });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
-  assert.deepEqual(globalThis.__wlBlob.puts, ["watch-later/library.json"]);
+  assert.deepEqual(globalThis.__wlStore.puts, ["watch-later/library.json"]);
   assert.equal(
-    JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0].watchedPct,
+    JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]).videos[0].watchedPct,
     40,
   );
-  assert.equal(globalThis.__wlBlob.lists.length, 0);
 
   const finished = await call(syncHandler, "POST", {
     headers: { "x-sync-secret": SECRET },
@@ -214,43 +213,43 @@ try {
     }),
   });
   assert.equal(finished.status, 200, JSON.stringify(finished.body));
-  assert.ok(globalThis.__wlBlob.puts.includes("watch-later/library.json"));
+  assert.ok(globalThis.__wlStore.puts.includes("watch-later/library.json"));
   assert.ok(
-    globalThis.__wlBlob.puts.includes("watch-later/queue.json"),
+    globalThis.__wlStore.puts.includes("watch-later/queue.json"),
     "crossing Done still removes the video from the queue",
   );
-  assert.ok(globalThis.__wlBlob.puts.includes("watch-later/downloaded.json"));
+  assert.ok(globalThis.__wlStore.puts.includes("watch-later/downloaded.json"));
   assert.deepEqual(
-    JSON.parse(globalThis.__wlBlob.store["watch-later/queue.json"]).items,
+    JSON.parse(globalThis.__wlStore.store["watch-later/queue.json"]).items,
     [],
   );
 
   // youtubeMarkFailed flag: stored only when true, so repeating the same list
   // is not a content change, and the done list is still read exactly once.
-  globalThis.__wlBlob.store["watch-later/done.json"] = JSON.stringify({
+  globalThis.__wlStore.store["watch-later/done.json"] = JSON.stringify({
     version: 1,
     updatedAt: syncedAt,
     items: [{ id: DONE, doneAt: syncedAt }],
   });
   const stuck = { ...scrape, videos: [{ ...scrape.videos[0], watchedPct: 10 }] };
   const libraryPuts = () =>
-    globalThis.__wlBlob.puts.filter((key) => key === "watch-later/library.json").length;
-  const doneGets = () => globalThis.__wlBlob.gets?.filter((key) => key === "watch-later/done.json").length;
+    globalThis.__wlStore.puts.filter((key) => key === "watch-later/library.json").length;
+  const doneGets = () => globalThis.__wlStore.gets?.filter((key) => key === "watch-later/done.json").length;
   const post = (extra) =>
     call(syncHandler, "POST", {
       headers: { "x-sync-secret": SECRET },
       body: JSON.stringify({ ...stuck, ...extra }),
     });
   await post({}); // settle on the sticky state first
-  globalThis.__wlBlob.puts = [];
+  globalThis.__wlStore.puts = [];
   const flagged = await post({ youtubeMarkFailedIds: [DONE] });
   assert.equal(flagged.status, 200, JSON.stringify(flagged.body));
   assert.equal(libraryPuts(), 1, "changing a flag does exactly one library PUT");
   assert.equal(
-    JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0].youtubeMarkFailed,
+    JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]).videos[0].youtubeMarkFailed,
     true,
   );
-  globalThis.__wlBlob.puts = [];
+  globalThis.__wlStore.puts = [];
   await post({ youtubeMarkFailedIds: [DONE] });
   assert.equal(libraryPuts(), 0, "the same failed list does no library PUT");
   await post({});
@@ -258,7 +257,7 @@ try {
   await post({ youtubeMarkFailedIds: [] });
   assert.equal(libraryPuts(), 1, "an empty list clears the flag with one PUT");
   assert.equal(
-    "youtubeMarkFailed" in JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]).videos[0],
+    "youtubeMarkFailed" in JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]).videos[0],
     false,
   );
   {
@@ -269,11 +268,9 @@ try {
 } finally {
   if (previousSecret === undefined) delete process.env.SYNC_SECRET;
   else process.env.SYNC_SECRET = previousSecret;
-  if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
-  else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
-  delete globalThis.__wlBlob;
+  delete globalThis.__wlStore;
 }
 
 console.log(
-  "blob writes: reads do not list or put; unchanged sync skips the library; progress still puts once; failed-mark flag puts only on change",
+  "store writes: reads read one file and never write; unchanged sync skips the library; progress still puts once; failed-mark flag puts only on change",
 );

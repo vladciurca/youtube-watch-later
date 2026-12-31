@@ -3,7 +3,7 @@ import { handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { applyQueueOp } from "./_lib/queue.mjs";
 import { isVideoId } from "./_lib/queue.mjs";
 import { applyDownloadedOp } from "./_lib/downloaded.mjs";
-import { loadDone, loadDownloaded, loadExistingLibrary, loadQueue, saveDone, saveDownloaded, saveQueue } from "./_lib/store.mjs";
+import { loadDone, loadDownloaded, loadExistingLibrary, loadQueue, saveDone, saveDownloaded, saveQueue, storageErrorStatus } from "./_lib/store.mjs";
 
 function view(done) {
   return { ok: true, updatedAt: done.updatedAt, items: done.items, ids: doneIds(done) };
@@ -89,6 +89,6 @@ export default async function handler(req, res) {
     json(res, 200, view(next));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Done failed";
-    json(res, message.includes("BLOB_READ_WRITE_TOKEN") ? 503 : 500, { error: message });
+    json(res, storageErrorStatus(error), { error: message });
   }
 }

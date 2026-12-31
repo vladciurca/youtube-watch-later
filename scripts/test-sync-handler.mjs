@@ -1,9 +1,11 @@
+import "./test-env.mjs";
 import assert from "node:assert/strict";
-import { register } from "node:module";
+import { __setStoreBackendForTests } from "../api/_lib/store.mjs";
+import { createMemoryBackend } from "../api/_lib/storage-backend.mjs";
 
-// Register before api/sync.js is imported, so its dynamic @vercel/blob import
-// hits the in-memory stub instead of the network.
-await register("./blob-stub-hooks.mjs", import.meta.url);
+// The real handlers run against an in-memory backend (same read/write-with-sha
+// contract as the GitHub backend), so no network and no production data.
+__setStoreBackendForTests(createMemoryBackend(() => globalThis.__wlStore));
 
 const { default: handler } = await import("../api/sync.js");
 
@@ -97,10 +99,8 @@ function call(method, { headers = {}, body } = {}) {
 }
 
 const previousSecret = process.env.SYNC_SECRET;
-const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
 process.env.SYNC_SECRET = TEST_SECRET;
-process.env.BLOB_READ_WRITE_TOKEN = "vercel_blob_rw_test_token_not_real";
-globalThis.__wlBlob = {
+globalThis.__wlStore = {
   store: {
     "watch-later/library.json": JSON.stringify({
       live: true,
@@ -119,7 +119,7 @@ try {
   });
   assert.equal(denied.status, 401);
   assert.equal(denied.body.error, "Unauthorized");
-  assert.equal(globalThis.__wlBlob.puts.length, 0, "a rejected secret must not write the library");
+  assert.equal(globalThis.__wlStore.puts.length, 0, "a rejected secret must not write the library");
 
   const accepted = await call("POST", {
     headers: { "x-sync-secret": TEST_SECRET },
@@ -133,9 +133,9 @@ try {
   assert.equal(accepted.body.statedCount, 703);
   assert.notEqual(accepted.body.syncedAt, "2026-10-26T11:34:00.000Z");
 
-  assert.equal(globalThis.__wlBlob.puts.length, 1);
-  assert.equal(globalThis.__wlBlob.puts[0], "watch-later/library.json");
-  const saved = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
+  assert.equal(globalThis.__wlStore.puts.length, 1);
+  assert.equal(globalThis.__wlStore.puts[0], "watch-later/library.json");
+  const saved = JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]);
   assert.equal(saved.partial, false);
   assert.equal(saved.videos.length, 703);
   assert.equal(saved.videos[0].id, ZEEV_ID);
@@ -159,11 +159,10 @@ try {
   assert.equal(again.status, 200, JSON.stringify(again.body));
   assert.equal(again.body.partial, false);
   assert.equal(
-    globalThis.__wlBlob.puts.length,
+    globalThis.__wlStore.puts.length,
     1,
     "an identical sync must not put the library again",
   );
-  assert.equal(globalThis.__wlBlob.lists?.length ?? 0, 0, "canonical get must not list");
 
   const progressed = JSON.parse(rawBody);
   progressed.videos[0] = { ...progressed.videos[0], watchedPct: 55 };
@@ -172,14 +171,13 @@ try {
     body: JSON.stringify(progressed),
   });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
-  assert.equal(globalThis.__wlBlob.puts.length, 2, "a progress change still puts once");
-  const movedLibrary = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
+  assert.equal(globalThis.__wlStore.puts.length, 2, "a progress change still puts once");
+  const movedLibrary = JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]);
   assert.equal(movedLibrary.videos[0].watchedPct, 55);
-  assert.equal(globalThis.__wlBlob.lists?.length ?? 0, 0);
 
   // youtubeMarkFailedIds: the flag is stored for a Done video still < 95%,
   // and a POST without the field keeps working.
-  globalThis.__wlBlob.store["watch-later/done.json"] = JSON.stringify({
+  globalThis.__wlStore.store["watch-later/done.json"] = JSON.stringify({
     version: 1,
     updatedAt: "2026-10-26T11:34:00.000Z",
     items: [{ id: KURT_ID, doneAt: "2026-10-26T11:34:00.000Z" }],
@@ -189,7 +187,7 @@ try {
     body: JSON.stringify({ ...progressed, youtubeMarkFailedIds: [KURT_ID, "bad", KURT_ID] }),
   });
   assert.equal(flagged.status, 200, JSON.stringify(flagged.body));
-  const flaggedLibrary = JSON.parse(globalThis.__wlBlob.store["watch-later/library.json"]);
+  const flaggedLibrary = JSON.parse(globalThis.__wlStore.store["watch-later/library.json"]);
   assert.equal(flaggedLibrary.videos.find((v) => v.id === KURT_ID).youtubeMarkFailed, true);
   assert.equal(flaggedLibrary.videos[0].youtubeMarkFailed, undefined, "ids not in the list are not flagged");
   const plain = await call("POST", {
@@ -200,9 +198,7 @@ try {
 } finally {
   if (previousSecret === undefined) delete process.env.SYNC_SECRET;
   else process.env.SYNC_SECRET = previousSecret;
-  if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
-  else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
-  delete globalThis.__wlBlob;
+  delete globalThis.__wlStore;
 }
 
 console.log(

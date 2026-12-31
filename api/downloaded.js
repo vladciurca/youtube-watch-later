@@ -8,6 +8,7 @@ import {
   loadDownloaded,
   loadExistingLibrary,
   saveDownloaded,
+  storageErrorStatus,
 } from "./_lib/store.mjs";
 
 function view(list) {
@@ -98,6 +99,6 @@ export default async function handler(req, res) {
     json(res, 200, view(next));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Downloaded failed";
-    json(res, message.includes("BLOB_READ_WRITE_TOKEN") ? 503 : 500, { error: message });
+    json(res, storageErrorStatus(error), { error: message });
   }
 }

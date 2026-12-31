@@ -1,5 +1,5 @@
 import { handleOptions, json } from "./_lib/http.mjs";
-import { loadLiveLibrary } from "./_lib/store.mjs";
+import { loadLiveLibrary, storageErrorStatus } from "./_lib/store.mjs";
 
 export default async function handler(req, res) {
   if (handleOptions(req, res)) return;
@@ -17,7 +17,7 @@ export default async function handler(req, res) {
     }
     json(res, 200, live);
   } catch (error) {
-    json(res, 500, {
+    json(res, storageErrorStatus(error), {
       error: error instanceof Error ? error.message : "Failed to load library",
     });
   }

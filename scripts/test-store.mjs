@@ -1,124 +1,118 @@
+import "./test-env.mjs";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+  StorageConfigError,
+  backendFromEnv,
   libraryPutNeeded,
+  loadDone,
   loadExistingLibrary,
   loadLiveLibrary,
+  loadQueue,
   saveLiveLibrary,
   saveQueue,
+  storageErrorStatus,
 } from "../api/_lib/store.mjs";
+import { createFileBackend, createMemoryBackend } from "../api/_lib/storage-backend.mjs";
 
-const BLOB_PATH = "watch-later/library.json";
-const BLOB_URL = `https://store_example.private.blob.vercel-storage.com/${BLOB_PATH}`;
-const TOKEN = "vercel_blob_rw_test_token_not_real";
+const LIBRARY_PATH = "watch-later/library.json";
 const library = {
   live: true,
   syncedAt: "2026-08-27T20:00:00.000Z",
   videos: [{ id: "dQw4w9wgGcQ", title: "Example" }],
 };
 
-function streamFrom(value) {
-  return new Blob([JSON.stringify(value)], { type: "application/json" }).stream();
+function memory(store = {}) {
+  const state = { store, puts: [], gets: [] };
+  return { state, backend: createMemoryBackend(state) };
 }
 
-function mockSdk({ onList, onGet, onPut, getImpl, listImpl } = {}) {
-  return {
-    async list(options) {
-      onList?.(options);
-      if (listImpl) return listImpl(options);
-      return {
-        blobs: [{ pathname: BLOB_PATH, url: BLOB_URL }],
-      };
-    },
-    async get(urlOrPath, options) {
-      onGet?.(urlOrPath, options);
-      if (getImpl) return getImpl(urlOrPath, options);
-      return { statusCode: 200, stream: streamFrom(library) };
-    },
-    async put(pathname, body, options) {
-      onPut?.(pathname, body, options);
-      return { pathname, url: BLOB_URL };
-    },
-  };
-}
+// ---- missing config on a Vercel deployment fails loudly, never local files
+{
+  const dir = await mkdtemp(join(tmpdir(), "wl-store-"));
+  try {
+    for (const env of [{ VERCEL: "1" }, { VERCEL: "1", VERCEL_ENV: "production" }, { VERCEL: "1", VERCEL_ENV: "preview" }]) {
+      assert.throws(() => backendFromEnv({ ...env, WL_DATA_DIR: dir }), StorageConfigError);
+      assert.throws(() => backendFromEnv({ ...env, GITHUB_DATA_REPO: "o/r" }), /GITHUB_DATA_TOKEN/);
+      assert.throws(() => backendFromEnv({ ...env, GITHUB_DATA_TOKEN: "t" }), /GITHUB_DATA_REPO/);
+    }
+    process.env.VERCEL = "1";
+    process.env.WL_DATA_DIR = dir;
+    for (const op of [() => loadLiveLibrary(), () => loadQueue(), () => loadDone(), () => saveLiveLibrary(library)]) {
+      const error = await op().then(
+        () => null,
+        (e) => e,
+      );
+      assert.ok(error instanceof StorageConfigError, `expected a config error, got ${error}`);
+      assert.match(error.message, /GITHUB_DATA_TOKEN and GITHUB_DATA_REPO/);
+      assert.equal(storageErrorStatus(error), 503);
+    }
+    await assert.rejects(readFile(join(dir, LIBRARY_PATH), "utf8"), /ENOENT/, "nothing was written locally");
+    delete process.env.VERCEL;
 
-const previousToken = process.env.BLOB_READ_WRITE_TOKEN;
-delete process.env.BLOB_READ_WRITE_TOKEN;
+    // `vercel dev` (VERCEL_ENV=development) and plain local runs use local files.
+    assert.equal(backendFromEnv({ VERCEL: "1", VERCEL_ENV: "development", WL_DATA_DIR: dir }).kind, "file");
+    assert.equal(backendFromEnv({ WL_DATA_DIR: dir }).kind, "file");
+    assert.equal(backendFromEnv({ GITHUB_DATA_TOKEN: "t", GITHUB_DATA_REPO: "o/r" }).kind, "github");
+    assert.throws(() => backendFromEnv({ GITHUB_DATA_TOKEN: "t" }), StorageConfigError, "half config is an error locally too");
 
-assert.equal(await loadLiveLibrary(), null);
-
-await assert.rejects(
-  () => saveLiveLibrary(library),
-  /BLOB_READ_WRITE_TOKEN is not configured/,
-);
-
-process.env.BLOB_READ_WRITE_TOKEN = TOKEN;
-
-const listCalls = [];
-const getCalls = [];
-const putCalls = [];
-const sdk = mockSdk({
-  onList: (options) => listCalls.push(options),
-  onGet: (urlOrPath, options) => getCalls.push({ urlOrPath, options }),
-  onPut: (pathname, body, options) => putCalls.push({ pathname, body, options }),
-});
-
-let unauthenticatedFetch = 0;
-const originalFetch = globalThis.fetch;
-globalThis.fetch = async (url, options = {}) => {
-  const headers = new Headers(options.headers);
-  if (String(url).includes("blob.vercel-storage.com") && !headers.get("authorization")) {
-    unauthenticatedFetch += 1;
+    // local file backend round trip
+    assert.equal(await loadLiveLibrary(), null, "no local library yet");
+    await saveLiveLibrary(library);
+    assert.deepEqual(await loadLiveLibrary(), library);
+    assert.deepEqual(JSON.parse(await readFile(join(dir, LIBRARY_PATH), "utf8")), library, "stored in its own shape, no wrapper");
+    delete process.env.WL_DATA_DIR;
+  } finally {
+    delete process.env.VERCEL;
+    delete process.env.WL_DATA_DIR;
+    await rm(dir, { recursive: true, force: true });
   }
-  return originalFetch(url, options);
-};
+}
 
-try {
-  const loaded = await loadLiveLibrary(sdk);
+// ---- library: one read, write skipping, 18h syncedAt heartbeat
+{
+  const { state, backend } = memory();
+  assert.equal(await loadLiveLibrary(backend), null, "missing library = no live library");
+  assert.deepEqual((await loadExistingLibrary(undefined, backend)).videos.length > 0, true, "falls back to the seed");
+
+  await saveLiveLibrary(library, backend);
+  assert.deepEqual(state.puts, [LIBRARY_PATH]);
+  state.gets = [];
+  const loaded = await loadLiveLibrary(backend);
   assert.deepEqual(loaded, library);
-  assert.equal(getCalls.length, 1);
-  assert.equal(getCalls[0].urlOrPath, BLOB_PATH);
-  assert.equal(getCalls[0].options.access, "private");
-  assert.equal(getCalls[0].options.token, TOKEN);
-  assert.equal(getCalls[0].options.useCache, false);
-  assert.equal(listCalls.length, 0, "successful get(pathname) must not require list()");
+  assert.deepEqual(state.gets, [LIBRARY_PATH], "one read of the known path");
 
-  await saveLiveLibrary(library, sdk);
-  assert.equal(putCalls.length, 1);
-  assert.equal(putCalls[0].pathname, BLOB_PATH);
-  assert.equal(putCalls[0].options.access, "private");
-  assert.equal(putCalls[0].options.token, TOKEN);
-  assert.equal(putCalls[0].options.allowOverwrite, true);
-  assert.equal(putCalls[0].options.addRandomSuffix, false);
-  assert.equal(JSON.parse(putCalls[0].body).live, true);
+  // a placeholder {} (initialised data repo, nothing synced yet) is not a live library
+  const empty = memory({ [LIBRARY_PATH]: "{}" });
+  assert.equal(await loadLiveLibrary(empty.backend), null);
 
   const now = Date.parse("2026-12-05T12:00:00.000Z");
-  const recent = { ...library, live: true, syncedAt: "2026-12-05T11:00:00.000Z" };
-  const skipped = await saveLiveLibrary(
-    { ...recent, syncedAt: "2026-12-05T12:00:00.000Z" },
-    sdk,
-    { previous: recent, now },
-  );
-  assert.equal(skipped.skipped, true, "unchanged library within 18h must not put");
-  assert.equal(putCalls.length, 1);
+  const recent = { ...library, syncedAt: "2026-12-05T11:00:00.000Z" };
+  const seeded = memory({ [LIBRARY_PATH]: JSON.stringify(recent) });
+  const previous = await loadLiveLibrary(seeded.backend);
+  const skipped = await saveLiveLibrary({ ...recent, syncedAt: "2026-12-05T12:00:00.000Z" }, seeded.backend, { previous, now });
+  assert.equal(skipped.skipped, true, "unchanged library within 18h must not write");
+  assert.equal(seeded.state.puts.length, 0);
 
+  seeded.state.gets = [];
   const changed = await saveLiveLibrary(
-    {
-      ...recent,
-      syncedAt: "2026-12-05T12:00:00.000Z",
-      videos: [...recent.videos, { id: "abcdefghijk", title: "New" }],
-    },
-    sdk,
-    { previous: recent, now },
+    { ...recent, syncedAt: "2026-12-05T12:00:00.000Z", videos: [...recent.videos, { id: "abcdefghijk", title: "New" }] },
+    seeded.backend,
+    { previous, now },
   );
   assert.equal(changed.skipped, undefined);
-  assert.equal(putCalls.length, 2, "a real library change still puts");
+  assert.equal(seeded.state.puts.length, 1, "a real library change still writes");
+  assert.equal(seeded.state.gets.length, 0, "the sha remembered from the load is reused, no extra read");
 
   const stale = { ...recent, syncedAt: "2026-12-04T12:00:00.000Z" };
-  await saveLiveLibrary({ ...stale, syncedAt: "2026-12-05T12:00:00.000Z" }, sdk, {
-    previous: stale,
+  const staleStore = memory({ [LIBRARY_PATH]: JSON.stringify(stale) });
+  await saveLiveLibrary({ ...stale, syncedAt: "2026-12-05T12:00:00.000Z" }, staleStore.backend, {
+    previous: await loadLiveLibrary(staleStore.backend),
     now,
   });
-  assert.equal(putCalls.length, 3, "syncedAt older than 18h is refreshed once");
+  assert.equal(staleStore.state.puts.length, 1, "syncedAt older than 18h is refreshed once");
   assert.equal(libraryPutNeeded(recent, { ...recent, syncedAt: "2026-12-05T12:00:00.000Z" }, now), false);
   assert.equal(
     libraryPutNeeded(recent, { ...recent, partial: true, syncedAt: "2026-12-05T12:00:00.000Z" }, now),
@@ -126,87 +120,51 @@ try {
     "partial flag is content",
   );
 
-  const queue = { version: 1, updatedAt: "2026-12-05T11:00:00.000Z", items: [{ id: "dQw4w9wgGcQ", queuedAt: null }] };
-  const sameQueue = await saveQueue(
-    { ...queue, updatedAt: "2026-12-05T12:00:00.000Z" },
-    sdk,
-    { previous: queue },
-  );
-  assert.equal(sameQueue.skipped, true, "queue put skipped when items are unchanged");
-  assert.equal(putCalls.length, 3);
-  await saveQueue(
-    { ...queue, items: [...queue.items, { id: "abcdefghijk", queuedAt: null }] },
-    sdk,
-    { previous: queue },
-  );
-  assert.equal(putCalls.length, 4);
-  assert.equal(putCalls[3].pathname, "watch-later/queue.json");
-
-  const existing = await loadExistingLibrary(undefined, sdk);
-  assert.equal(existing.live, true);
-  assert.equal(unauthenticatedFetch, 0);
-
-  const getThenList = [];
-  const listed = await loadLiveLibrary(
-    mockSdk({
-      getImpl: async (urlOrPath) => {
-        getThenList.push(urlOrPath);
-        if (urlOrPath === BLOB_PATH) return null;
-        return { statusCode: 200, stream: streamFrom(library) };
-      },
-      listImpl: async () => ({
-        blobs: [
-          {
-            pathname: "watch-later/library-abc123.json",
-            url: `${BLOB_URL}-abc123`,
-            uploadedAt: "2026-08-27T20:00:00.000Z",
-          },
-        ],
-      }),
-      onList: (options) => {
-        assert.equal(options.token, TOKEN);
-        assert.equal(options.prefix, "watch-later/library");
-        assert.equal(options.limit, 10);
-      },
-    }),
-  );
-  assert.deepEqual(listed, library);
-  assert.deepEqual(getThenList, [BLOB_PATH, "watch-later/library-abc123.json"]);
-
-  const fetchOnlySdk = {
-    async list(options) {
-      assert.equal(options.token, TOKEN);
-      return { blobs: [{ pathname: BLOB_PATH, url: BLOB_URL }] };
-    },
-  };
-  let bearerFetch = 0;
-  globalThis.fetch = async (url, options = {}) => {
-    const headers = new Headers(options.headers);
-    if (String(url) === BLOB_URL) {
-      bearerFetch += 1;
-      assert.equal(headers.get("authorization"), `Bearer ${TOKEN}`);
-      return new Response(JSON.stringify(library), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    throw new Error(`unexpected fetch: ${url}`);
-  };
-  const viaBearer = await loadLiveLibrary(fetchOnlySdk);
-  assert.deepEqual(viaBearer, library);
-  assert.equal(bearerFetch, 1);
-
-  const v2NotFound = await loadLiveLibrary(
-    mockSdk({
-      getImpl: async () => null,
-      listImpl: async () => ({ blobs: [] }),
-    }),
-  );
-  assert.equal(v2NotFound, null);
-} finally {
-  globalThis.fetch = originalFetch;
-  if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
-  else process.env.BLOB_READ_WRITE_TOKEN = previousToken;
+  // no `previous` given: the stored copy is read and compared, so an identical save is still skipped
+  const blind = memory({ [LIBRARY_PATH]: JSON.stringify(recent) });
+  const blindSkip = await saveLiveLibrary({ ...recent, syncedAt: new Date(now).toISOString() }, blind.backend, { now });
+  assert.equal(blindSkip.skipped, true);
+  assert.equal(blind.state.puts.length, 0);
 }
 
-console.log("store tests: private put + get(pathname) without list, list fallback, bearer ok");
+// ---- id lists: skip when items are unchanged
+{
+  const queue = { version: 1, updatedAt: "2026-12-05T11:00:00.000Z", items: [{ id: "dQw4w9wgGcQ", queuedAt: null }] };
+  const { state, backend } = memory({ "watch-later/queue.json": JSON.stringify(queue) });
+  const current = await loadQueue(backend);
+  const same = await saveQueue({ ...current, updatedAt: "2026-12-05T12:00:00.000Z" }, backend, { previous: current });
+  assert.equal(same.skipped, true, "queue write skipped when items are unchanged");
+  assert.equal(state.puts.length, 0);
+  await saveQueue({ ...current, items: [...current.items, { id: "abcdefghijk", queuedAt: null }] }, backend, { previous: current });
+  assert.deepEqual(state.puts, ["watch-later/queue.json"]);
+  assert.deepEqual(
+    JSON.parse(state.store["watch-later/queue.json"]).items.map((item) => item.id),
+    ["dQw4w9wgGcQ", "abcdefghijk"],
+  );
+
+  // a stored document with the wrong shape is a read error, never an empty list that a write would clobber
+  const broken = memory({ "watch-later/queue.json": "[1,2,3]", "watch-later/done.json": "not json" });
+  await assert.rejects(() => loadQueue(broken.backend), /no items array/);
+  await assert.rejects(() => loadDone(broken.backend), /not valid JSON/);
+  await assert.rejects(() => saveQueue({ items: [{ id: "abcdefghijk" }] }, broken.backend), /no items array/);
+  assert.equal(broken.state.puts.length, 0);
+}
+
+// ---- file backend: sha precondition
+{
+  const dir = await mkdtemp(join(tmpdir(), "wl-file-"));
+  try {
+    const backend = createFileBackend(dir);
+    assert.deepEqual(await backend.read("watch-later/queue.json"), { text: null, sha: null });
+    const { sha } = await backend.write("watch-later/queue.json", "{\"items\":[]}\n", null);
+    await assert.rejects(() => backend.write("watch-later/queue.json", "{}", null), /changed/);
+    await backend.write("watch-later/queue.json", "{\"items\":[]}\n", sha);
+    await assert.rejects(() => backend.read("../escape.json"), /invalid storage path/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+console.log(
+  "store tests: Vercel without GitHub config fails loudly (503, no local files), local file fallback, write skipping + 18h heartbeat, bad shapes are read errors",
+);

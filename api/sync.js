@@ -1,7 +1,7 @@
 import { doneIds } from "./_lib/done.mjs";
 import { authorizeSync, handleOptions, json, readJsonBody } from "./_lib/http.mjs";
 import { mergeWatchLaterLibrary, normalizeMarkFailedIds, normalizeStatedCount } from "./_lib/merge.mjs";
-import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary } from "./_lib/store.mjs";
+import { loadDone, loadExistingLibrary, pruneDownloadedForLibrary, pruneQueueForLibrary, saveLiveLibrary, storageErrorStatus } from "./_lib/store.mjs";
 
 export default async function handler(req, res) {
   if (handleOptions(req, res)) return;
@@ -74,7 +74,7 @@ export default async function handler(req, res) {
     json(res, 200, { ok: true, ...stats, syncedAt });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Sync failed";
-    const status = message.includes("BLOB_READ_WRITE_TOKEN") ? 503 : 500;
+    const status = storageErrorStatus(error);
     json(res, status, { error: message });
   }
 }
